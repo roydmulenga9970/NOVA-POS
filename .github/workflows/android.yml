@@ -21,7 +21,7 @@ jobs:
 
       - name: Decode and verify release keystore
         env:
-          RELEASE_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
+          RELEASE_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           printf '%s' "$RELEASE_KEYSTORE" | base64 -d > releasekey-new.jks
