@@ -1,49 +1,86 @@
 {
   "project_info": {
-    "project_number": "750655070755",
-    "project_id": "pos-80b0432d",
-    "storage_bucket": "pos-80b0432d.firebasestorage.app"
+    "project_number": "767124935899",
+    "project_id": "novexretail-pos",
+    "storage_bucket": "novexretail-pos.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:750655070755:android:01f41b4149cd3e78038796",
+        "mobilesdk_app_id": "1:767124935899:android:117497f6b204e45518e8fe",
         "android_client_info": {
           "package_name": "com.example.pos"
         }
       },
       "oauth_client": [
         {
-          "client_id": "750655070755-n7780p3a3a31eu4799b49rdo6vci01m7.apps.googleusercontent.com",
+          "client_id": "767124935899-7804r3q0fc8k94v37933rnildrdj8a2s.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.example.pos",
-            "certificate_hash": "6dacc7c2504c898eb3ac176a1391d297a01800f5"
+            "certificate_hash": "1c89efaa730943092f01da1d3159d7312145a5b7"
           }
         },
         {
-          "client_id": "750655070755-p5432op287v3jqdkpj0jcrojfn1vntnc.apps.googleusercontent.com",
-          "client_type": 1,
-          "android_info": {
-            "package_name": "com.example.pos",
-            "certificate_hash": "069fd686473a77037d813f51ef5b375f285b5ad9"
-          }
-        },
-        {
-          "client_id": "750655070755-qg0gh1sh1527djns6t921qo12r72oln1.apps.googleusercontent.com",
+          "client_id": "767124935899-oj39rhvnrpsao7nq6j4dgri44hsnmhse.apps.googleusercontent.com",
           "client_type": 3
         }
       ],
       "api_key": [
         {
-          "current_key": "AIzaSyCoEBRgjAhclK4W1rngOgnQF0OgrV70st8"
+          "current_key": "AIzaSyCVdB5Dk7k4V3vlx7xtd7drCF6PFUbLPWU"
         }
       ],
       "services": {
         "appinvite_service": {
           "other_platform_oauth_client": [
             {
-              "client_id": "750655070755-qg0gh1sh1527djns6t921qo12r72oln1.apps.googleusercontent.com",
+              "client_id": "767124935899-oj39rhvnrpsao7nq6j4dgri44hsnmhse.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:767124935899:android:1bc0591335e5c52318e8fe",
+        "android_client_info": {
+          "package_name": "xyz.novexretailpos.pos"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "767124935899-otsiunsjceoq3khcamvqdp9te51pibd3.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "xyz.novexretailpos.pos",
+            "certificate_hash": "6dacc7c2504c898eb3ac176a1391d297a01800f5"
+          }
+        },
+        {
+          "client_id": "767124935899-r91ofqvls818c94i1a0b3l8q3eqgrvur.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "xyz.novexretailpos.pos",
+            "certificate_hash": "1c89efaa730943092f01da1d3159d7312145a5b7"
+          }
+        },
+        {
+          "client_id": "767124935899-oj39rhvnrpsao7nq6j4dgri44hsnmhse.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCVdB5Dk7k4V3vlx7xtd7drCF6PFUbLPWU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "767124935899-oj39rhvnrpsao7nq6j4dgri44hsnmhse.apps.googleusercontent.com",
               "client_type": 3
             }
           ]
