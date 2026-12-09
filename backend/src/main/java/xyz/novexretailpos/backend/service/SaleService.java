@@ -1,0 +1,215 @@
+package xyz.novexretailpos.backend.service;
+
+import xyz.novexretailpos.backend.dto.SaleItemRequest;
+import xyz.novexretailpos.backend.dto.SaleItemResponse;
+import xyz.novexretailpos.backend.dto.SaleRequest;
+import xyz.novexretailpos.backend.dto.SaleResponse;
+import xyz.novexretailpos.backend.entity.InventoryMovement;
+import xyz.novexretailpos.backend.entity.MovementType;
+import xyz.novexretailpos.backend.entity.Product;
+import xyz.novexretailpos.backend.entity.Sale;
+import xyz.novexretailpos.backend.entity.SaleItem;
+import xyz.novexretailpos.backend.repository.InventoryMovementRepository;
+import xyz.novexretailpos.backend.repository.ProductRepository;
+import xyz.novexretailpos.backend.repository.SaleRepository;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+
+@Service
+public class SaleService {
+
+    private final SaleRepository saleRepository;
+    private final ProductRepository productRepository;
+    private final InventoryMovementRepository movementRepository;
+
+    public SaleService(
+            SaleRepository saleRepository,
+            ProductRepository productRepository,
+            InventoryMovementRepository movementRepository
+    ) {
+        this.saleRepository = saleRepository;
+        this.productRepository = productRepository;
+        this.movementRepository = movementRepository;
+    }
+
+    @Transactional
+    public SaleResponse createSale(SaleRequest request) {
+        if (request == null || request.getItems() == null
+                || request.getItems().isEmpty()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "A sale must contain at least one item."
+            );
+        }
+
+        Set<Long> productIds = new HashSet<>();
+        TreeSet<Long> sortedProductIds = new TreeSet<>();
+
+        for (SaleItemRequest item : request.getItems()) {
+            if (item == null || item.getProductId() == null
+                    || item.getProductId() <= 0
+                    || item.getQuantity() == null
+                    || item.getQuantity() <= 0) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Every sale item must have a valid product ID and positive quantity."
+                );
+            }
+
+            if (!productIds.add(item.getProductId())) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "A product can only appear once in a sale. Combine its quantities."
+                );
+            }
+
+            sortedProductIds.add(item.getProductId());
+        }
+
+        // Lock products in ascending ID order to reduce deadlock risk.
+        Map<Long, Product> lockedProducts = new LinkedHashMap<>();
+
+        for (Long productId : sortedProductIds) {
+            Product product = productRepository.findByIdForUpdate(productId)
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "Product not found with ID: " + productId
+                    ));
+
+            lockedProducts.put(productId, product);
+        }
+
+        // Validate every requested quantity before changing any stock.
+        for (SaleItemRequest item : request.getItems()) {
+            Product product = lockedProducts.get(item.getProductId());
+
+            if (item.getQuantity() > product.getQuantity()) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Insufficient stock for " + product.getName()
+                                + ". Available: " + product.getQuantity()
+                                + ", requested: " + item.getQuantity()
+                );
+            }
+        }
+
+        BigDecimal subtotal = BigDecimal.ZERO;
+        List<SaleItem> saleItems = new ArrayList<>();
+
+        for (SaleItemRequest item : request.getItems()) {
+            Product product = lockedProducts.get(item.getProductId());
+
+            BigDecimal unitPrice = product.getPrice();
+            BigDecimal lineTotal = unitPrice.multiply(
+                    BigDecimal.valueOf(item.getQuantity())
+            );
+
+            subtotal = subtotal.add(lineTotal);
+
+            saleItems.add(new SaleItem(
+                    product,
+                    product.getName(),
+                    product.getBarcode(),
+                    item.getQuantity(),
+                    unitPrice,
+                    lineTotal
+            ));
+        }
+
+        if (subtotal.precision() > 19) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Sale total exceeds the supported monetary limit."
+            );
+        }
+
+        // Persist the sale first to obtain its database ID.
+        Sale sale = saleRepository.saveAndFlush(
+                new Sale(subtotal, subtotal)
+        );
+
+        // Attach sale items to the sale.
+        for (SaleItem item : saleItems) {
+            sale.addItem(item);
+        }
+
+        saleRepository.save(sale);
+
+        // Deduct stock and create audit records in the same transaction.
+        for (SaleItemRequest item : request.getItems()) {
+            Product product = lockedProducts.get(item.getProductId());
+
+            int before = product.getQuantity();
+            int after = before - item.getQuantity();
+
+            product.setQuantity(after);
+            productRepository.save(product);
+
+            movementRepository.save(new InventoryMovement(
+                    product,
+                    MovementType.STOCK_OUT,
+                    -item.getQuantity(),
+                    before,
+                    after,
+                    "Sale #" + sale.getId()
+            ));
+        }
+
+        return toSaleResponse(sale);
+    }
+
+    @Transactional(readOnly = true)
+    public List<SaleResponse> getAllSales() {
+        return saleRepository.findAllByOrderByCreatedAtDescIdDesc()
+                .stream()
+                .map(this::toSaleResponse)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public SaleResponse getSaleById(Long saleId) {
+        Sale sale = saleRepository.findWithItemsById(saleId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Sale not found with ID: " + saleId
+                ));
+
+        return toSaleResponse(sale);
+    }
+
+    private SaleResponse toSaleResponse(Sale sale) {
+        List<SaleItemResponse> items = sale.getItems()
+                .stream()
+                .map(item -> new SaleItemResponse(
+                        item.getProduct().getId(),
+                        item.getProductName(),
+                        item.getBarcode(),
+                        item.getQuantity(),
+                        item.getUnitPrice(),
+                        item.getLineTotal()
+                ))
+                .toList();
+
+        return new SaleResponse(
+                sale.getId(),
+                sale.getSubtotal(),
+                sale.getTotal(),
+                sale.getPaymentMethod(),
+                sale.getPaymentStatus(),
+                sale.getCreatedAt(),
+                items
+        );
+    }
+}
