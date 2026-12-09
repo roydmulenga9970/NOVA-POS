@@ -18,14 +18,17 @@ public class Product {
 
     private Integer quantity;
 
+    private String barcode;
+
     protected Product() {
         // Required by JPA
     }
 
-    public Product(String name, BigDecimal price, Integer quantity) {
+    public Product(String name, BigDecimal price, Integer quantity, String barcode) {
         setName(name);
         setPrice(price);
         setQuantity(quantity);
+        setBarcode(barcode);
     }
 
     public Long getId() {
@@ -67,5 +70,20 @@ public class Product {
             throw new IllegalArgumentException("Quantity cannot be null or negative");
         }
         this.quantity = quantity;
+    }
+
+    public String getBarcode() {
+        return barcode;
+    }
+
+    public void setBarcode(String barcode) {
+        if (barcode == null || barcode.isBlank()) {
+            throw new IllegalArgumentException("Barcode cannot be empty");
+        }
+        String trimmed = barcode.trim();
+        if (trimmed.length() > 64) {
+            throw new IllegalArgumentException("Barcode cannot be longer than 64 characters");
+        }
+        this.barcode = trimmed;
     }
 }

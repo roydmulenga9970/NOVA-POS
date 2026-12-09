@@ -1,5 +1,6 @@
 package xyz.novexretailpos.backend.controller;
 
+import xyz.novexretailpos.backend.dto.ProductRequest;
 import xyz.novexretailpos.backend.entity.Product;
 import xyz.novexretailpos.backend.service.ProductService;
 
@@ -20,8 +21,8 @@ public class ProductController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public Product createProduct(@RequestBody Product product) {
-        return productService.createProduct(product);
+    public Product createProduct(@RequestBody ProductRequest request) {
+        return productService.createProduct(request);
     }
 
     @GetMapping
@@ -37,8 +38,8 @@ public class ProductController {
     @PutMapping("/{id}")
     public Product updateProduct(
             @PathVariable Long id,
-            @RequestBody Product product) {
-        return productService.updateProduct(id, product);
+            @RequestBody ProductRequest request) {
+        return productService.updateProduct(id, request);
     }
 
     @DeleteMapping("/{id}")
