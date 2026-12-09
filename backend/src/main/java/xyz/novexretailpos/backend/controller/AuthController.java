@@ -1,0 +1,35 @@
+package xyz.novexretailpos.backend.controller;
+
+import xyz.novexretailpos.backend.dto.AdminLoginRequest;
+import xyz.novexretailpos.backend.dto.AuthResponse;
+import xyz.novexretailpos.backend.dto.CashierLoginRequest;
+import xyz.novexretailpos.backend.service.AuthService;
+
+import jakarta.validation.Valid;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/auth")
+public class AuthController {
+
+    private final AuthService authService;
+
+    public AuthController(AuthService authService) {
+        this.authService = authService;
+    }
+
+    @PostMapping("/admin-login")
+    public ResponseEntity<AuthResponse> adminLogin(
+            @Valid @RequestBody AdminLoginRequest request
+    ) {
+        return ResponseEntity.ok(authService.adminLogin(request));
+    }
+
+    @PostMapping("/cashier-login")
+    public ResponseEntity<AuthResponse> cashierLogin(
+            @Valid @RequestBody CashierLoginRequest request
+    ) {
+        return ResponseEntity.ok(authService.cashierLogin(request));
+    }
+}
