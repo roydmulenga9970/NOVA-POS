@@ -20,6 +20,9 @@ public class Product {
 
     private String barcode;
 
+    @Column(name = "low_stock_threshold", nullable = false)
+    private Integer lowStockThreshold = 5;
+
     protected Product() {
         // Required by JPA
     }
@@ -70,6 +73,19 @@ public class Product {
             throw new IllegalArgumentException("Quantity cannot be null or negative");
         }
         this.quantity = quantity;
+    }
+
+    public Integer getLowStockThreshold() {
+        return lowStockThreshold;
+    }
+
+    public void setLowStockThreshold(Integer lowStockThreshold) {
+        if (lowStockThreshold == null || lowStockThreshold < 0) {
+            throw new IllegalArgumentException(
+                "Low-stock threshold cannot be null or negative"
+            );
+        }
+        this.lowStockThreshold = lowStockThreshold;
     }
 
     public String getBarcode() {

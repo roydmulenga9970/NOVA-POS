@@ -1,12 +1,16 @@
 package xyz.novexretailpos.backend.service;
 
 import xyz.novexretailpos.backend.dto.ProductRequest;
+import xyz.novexretailpos.backend.entity.InventoryMovement;
+import xyz.novexretailpos.backend.entity.MovementType;
 import xyz.novexretailpos.backend.entity.Product;
+import xyz.novexretailpos.backend.repository.InventoryMovementRepository;
 import xyz.novexretailpos.backend.repository.ProductRepository;
 
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
@@ -16,11 +20,17 @@ import java.util.concurrent.ThreadLocalRandom;
 public class ProductService {
 
     private final ProductRepository productRepository;
+    private final InventoryMovementRepository inventoryMovementRepository;
 
-    public ProductService(ProductRepository productRepository) {
+    public ProductService(
+            ProductRepository productRepository,
+            InventoryMovementRepository inventoryMovementRepository
+    ) {
         this.productRepository = productRepository;
+        this.inventoryMovementRepository = inventoryMovementRepository;
     }
 
+    @Transactional
     public Product createProduct(ProductRequest request) {
         String barcode = request.getBarcode();
 
@@ -42,7 +52,22 @@ public class ProductService {
                 barcode
         );
 
-        return saveWithBarcodeConflictHandling(product);
+        Product savedProduct = saveWithBarcodeConflictHandling(product);
+
+        if (savedProduct.getQuantity() > 0) {
+            inventoryMovementRepository.save(
+                    new InventoryMovement(
+                            savedProduct,
+                            MovementType.INITIAL_STOCK,
+                            savedProduct.getQuantity(),
+                            0,
+                            savedProduct.getQuantity(),
+                            "Initial product stock"
+                    )
+            );
+        }
+
+        return savedProduct;
     }
 
     public List<Product> getAllProducts() {
@@ -55,8 +80,17 @@ public class ProductService {
                         HttpStatus.NOT_FOUND, "Product not found with ID: " + id));
     }
 
+    @Transactional
     public Product updateProduct(Long id, ProductRequest request) {
         Product existingProduct = getProductById(id);
+
+        if (request.getQuantity() != null
+                && !request.getQuantity().equals(existingProduct.getQuantity())) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Stock quantity cannot be changed through product updates. "
+                            + "Use the inventory endpoints instead.");
+        }
 
         String barcode = request.getBarcode();
 
@@ -73,14 +107,21 @@ public class ProductService {
 
         existingProduct.setName(request.getName());
         existingProduct.setPrice(request.getPrice());
-        existingProduct.setQuantity(request.getQuantity());
         existingProduct.setBarcode(barcode);
 
         return saveWithBarcodeConflictHandling(existingProduct);
     }
 
+    @Transactional
     public void deleteProduct(Long id) {
         Product product = getProductById(id);
+
+        if (inventoryMovementRepository.existsByProduct_Id(id)) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Product cannot be deleted because it has inventory movement history.");
+        }
+
         productRepository.delete(product);
     }
 
