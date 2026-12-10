@@ -42,3 +42,7 @@ out/
 !.env.example
 *.pem
 *.key
+
+# Database backups and local schema snapshots
+/backups/
+/schema-stage4-backup.sql
