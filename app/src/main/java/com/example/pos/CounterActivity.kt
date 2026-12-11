@@ -30,9 +30,16 @@ import com.example.pos.data.AppDatabase
 import com.example.pos.data.Product
 import com.example.pos.data.Sale
 import com.example.pos.data.SaleItem
+import com.example.pos.network.ApiClient
+import com.example.pos.network.FeatureFlags
+import com.example.pos.network.TokenStore
+import com.example.pos.network.dto.SaleItemRequestDto
+import com.example.pos.network.dto.SaleRequestDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import retrofit2.HttpException
+import java.io.IOException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -54,10 +61,19 @@ class CounterActivity : ComponentActivity() {
     private lateinit var totalText: TextView
     private lateinit var moneyReceivedInput: EditText
     private lateinit var changeText: TextView
-    
+
     private val cart = mutableMapOf<Int, CartItem>()
     private var allProducts = listOf<Product>()
     private var filteredProducts = listOf<Product>()
+
+    // ServerMode: maps Room-style local id (Product.id, truncated from Long) back to
+    // the authoritative server ProductDto.id. Used when building the sale payload so
+    // we send server IDs, never Room IDs. Empty in legacy mode.
+    private var serverIdByLocalId: MutableMap<Int, Long> = mutableMapOf()
+
+    // Promoted to field so ServerMode checkout can disable it during in-flight POST.
+    // Nullable for safety; non-null after onCreate.
+    private var checkoutButton: Button? = null
 
     private lateinit var cameraExecutor: ExecutorService
     private lateinit var barcodeScannerController: BarcodeScannerController
@@ -88,6 +104,9 @@ class CounterActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (FeatureFlags.SERVER_MODE) {
+            ApiClient.init(this)
+        }
         cameraExecutor = Executors.newSingleThreadExecutor()
         barcodeScannerController = BarcodeScannerController(this, cameraExecutor, SCANNER_TAG)
         toneGenerator = ToneGenerator(AudioManager.STREAM_MUSIC, 100)
@@ -178,7 +197,7 @@ class CounterActivity : ComponentActivity() {
         topSectionSet.connect(searchBarLayout.id, ConstraintSet.TOP, topSection.id, ConstraintSet.TOP)
         topSectionSet.connect(searchBarLayout.id, ConstraintSet.START, topSection.id, ConstraintSet.START)
         topSectionSet.connect(searchBarLayout.id, ConstraintSet.END, topSection.id, ConstraintSet.END)
-        
+
         topSectionSet.connect(productsScroll.id, ConstraintSet.TOP, searchBarLayout.id, ConstraintSet.BOTTOM, resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._8sdp))
         topSectionSet.connect(productsScroll.id, ConstraintSet.BOTTOM, topSection.id, ConstraintSet.BOTTOM)
         topSectionSet.connect(productsScroll.id, ConstraintSet.START, topSection.id, ConstraintSet.START)
@@ -265,7 +284,8 @@ class CounterActivity : ComponentActivity() {
         }
         summaryLayout.addView(changeText)
 
-        val checkoutBtn = Button(this).apply {
+        // Assign to field (was a local val) so ServerMode checkout can disable it.
+        checkoutButton = Button(this).apply {
             text = "CHECKOUT"
             textSize = resources.getDimension(com.intuit.ssp.R.dimen._12ssp)
             setBackgroundColor(accentColor)
@@ -276,7 +296,7 @@ class CounterActivity : ComponentActivity() {
             params.topMargin = resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._8sdp)
             layoutParams = params
         }
-        summaryLayout.addView(checkoutBtn)
+        summaryLayout.addView(checkoutButton)
 
         bottomSection.addView(cartTitle)
         bottomSection.addView(cartHeader)
@@ -287,7 +307,7 @@ class CounterActivity : ComponentActivity() {
         bottomSet.clone(bottomSection)
         bottomSet.connect(cartTitle.id, ConstraintSet.TOP, bottomSection.id, ConstraintSet.TOP)
         bottomSet.connect(cartTitle.id, ConstraintSet.START, bottomSection.id, ConstraintSet.START)
-        
+
         bottomSet.connect(cartHeader.id, ConstraintSet.TOP, cartTitle.id, ConstraintSet.BOTTOM, resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._8sdp))
         bottomSet.connect(cartHeader.id, ConstraintSet.START, bottomSection.id, ConstraintSet.START)
         bottomSet.connect(cartHeader.id, ConstraintSet.END, bottomSection.id, ConstraintSet.END)
@@ -319,7 +339,7 @@ class CounterActivity : ComponentActivity() {
         mainSet.connect(bottomSection.id, ConstraintSet.END, mainRootLayout.id, ConstraintSet.END)
         mainSet.connect(bottomSection.id, ConstraintSet.BOTTOM, mainRootLayout.id, ConstraintSet.BOTTOM)
         mainSet.setVerticalWeight(bottomSection.id, 0.45f)
-        
+
         mainSet.constrainHeight(topSection.id, 0)
         mainSet.constrainHeight(bottomSection.id, 0)
         mainSet.applyTo(mainRootLayout)
@@ -335,13 +355,13 @@ class CounterActivity : ComponentActivity() {
                 val db = AppDatabase.getDatabase(this@CounterActivity)
                 val lowStock = db.productDao().getLowStockProducts()
                 val hasLowStock = lowStock.any { it.barcode.isNotBlank() }
-                
+
                 withContext(Dispatchers.Main) {
                     if (hasLowStock && !isRestockAlertIgnored) {
                         showRestockFloatingButton()
                     } else if (!hasLowStock) {
                         removeRestockButton()
-                        isRestockAlertIgnored = false 
+                        isRestockAlertIgnored = false
                     }
                 }
             } catch (e: Exception) {
@@ -423,7 +443,7 @@ class CounterActivity : ComponentActivity() {
         })
 
         val closeBtn = TextView(this).apply {
-            text = "✕"
+            text = "\u2715"
             textSize = resources.getDimension(com.intuit.ssp.R.dimen._14ssp)
             setTextColor(Color.GRAY)
             setTypeface(null, Typeface.BOLD)
@@ -463,12 +483,81 @@ class CounterActivity : ComponentActivity() {
     private fun checkCameraPermission() = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     private fun loadProducts() {
+        if (FeatureFlags.SERVER_MODE) {
+            loadProductsFromServer()
+        } else {
+            loadProductsFromRoom()
+        }
+    }
+
+    private fun loadProductsFromRoom() {
         lifecycleScope.launch(Dispatchers.IO) {
             allProducts = AppDatabase.getDatabase(this@CounterActivity).productDao().getAllProducts()
             filteredProducts = allProducts
-            Log.d(TAG, "loadProducts: loaded ${allProducts.size} products")
+            Log.d(TAG, "loadProductsFromRoom: loaded ${allProducts.size} products")
             withContext(Dispatchers.Main) {
                 updateProductsGrid()
+            }
+        }
+    }
+
+    private fun loadProductsFromServer() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val dtos = ApiClient.service().getProducts()
+                val newServerMap = mutableMapOf<Int, Long>()
+                val converted = mutableListOf<Product>()
+                for (dto in dtos) {
+                    if (dto.id > Int.MAX_VALUE) {
+                        Log.w(TAG, "loadProductsFromServer: skipping id=${dto.id} name='${dto.name}' (> Int.MAX_VALUE)")
+                        continue
+                    }
+                    val localId = dto.id.toInt()
+                    newServerMap[localId] = dto.id
+                    converted.add(
+                        Product(
+                            id = localId,
+                            name = dto.name,
+                            barcode = dto.barcode,
+                            description = "",
+                            sellingPrice = dto.price,
+                            costPrice = 0.0,
+                            currentInventory = dto.quantity,
+                            imagePath = null,
+                            isSynced = true,
+                            lastUpdated = System.currentTimeMillis()
+                        )
+                    )
+                }
+                allProducts = converted
+                filteredProducts = allProducts
+                serverIdByLocalId = newServerMap
+                Log.d(TAG, "loadProductsFromServer: loaded ${converted.size} products")
+                withContext(Dispatchers.Main) {
+                    updateProductsGrid()
+                }
+            } catch (e: HttpException) {
+                Log.e(TAG, "loadProductsFromServer HTTP ${e.code()}", e)
+                withContext(Dispatchers.Main) {
+                    if (e.code() == 401) {
+                        TokenStore.clear(this@CounterActivity)
+                        Toast.makeText(this@CounterActivity, "Session expired. Please log in again.", Toast.LENGTH_LONG).show()
+                        startActivity(Intent(this@CounterActivity, CashierLoginActivity::class.java))
+                        finish()
+                    } else {
+                        Toast.makeText(this@CounterActivity, "Could not load products (${e.code()})", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: IOException) {
+                Log.e(TAG, "loadProductsFromServer network error", e)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@CounterActivity, "Cannot reach server. Please check connection.", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "loadProductsFromServer error", e)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@CounterActivity, "Error loading products: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -546,7 +635,11 @@ class CounterActivity : ComponentActivity() {
 
     private fun handleScannedBarcode(rawValue: String, formatName: String) {
         lifecycleScope.launch(Dispatchers.IO) {
-            val product = BarcodeProductLookup.findProduct(this@CounterActivity, rawValue)
+            val product = if (FeatureFlags.SERVER_MODE) {
+                allProducts.find { it.barcode == rawValue }
+            } else {
+                BarcodeProductLookup.findProduct(this@CounterActivity, rawValue)
+            }
             withContext(Dispatchers.Main) {
                 if (product != null) {
                     Log.i(SCANNER_TAG, "product match: id=${product.id} storedBarcode='${product.barcode}'")
@@ -609,6 +702,14 @@ class CounterActivity : ComponentActivity() {
         val received = moneyReceivedInput.text.toString().toDoubleOrNull() ?: 0.0
         if (received < total) { Toast.makeText(this, "Insufficient money received", Toast.LENGTH_SHORT).show(); return }
 
+        if (FeatureFlags.SERVER_MODE) {
+            performCheckoutServerMode(total, received)
+        } else {
+            performCheckoutLocalMode(total, received)
+        }
+    }
+
+    private fun performCheckoutLocalMode(total: Double, received: Double) {
         lifecycleScope.launch(Dispatchers.IO) {
             val db = AppDatabase.getDatabase(this@CounterActivity)
             val session = db.cashSessionDao().getOpenSession()
@@ -620,25 +721,24 @@ class CounterActivity : ComponentActivity() {
             }
 
             val sale = Sale(
-                totalAmount = total, 
-                amountReceived = received, 
+                totalAmount = total,
+                amountReceived = received,
                 changeGiven = received - total,
                 sessionId = session.id
             )
 
             val saleItems = cart.values.map {
                 SaleItem(
-                    saleId = 0, // Will be set by executeSaleTransaction
-                    productId = it.product.id, 
-                    productName = it.product.name, 
-                    quantity = it.quantity, 
-                    unitPrice = it.product.sellingPrice, 
+                    saleId = 0,
+                    productId = it.product.id,
+                    productName = it.product.name,
+                    quantity = it.quantity,
+                    unitPrice = it.product.sellingPrice,
                     subtotal = it.product.sellingPrice * it.quantity
                 )
             }
 
             try {
-                // Use the atomic transaction method to insert sale, items and update inventory
                 db.saleDao().executeSaleTransaction(sale, saleItems)
 
                 withContext(Dispatchers.Main) {
@@ -646,8 +746,8 @@ class CounterActivity : ComponentActivity() {
                     cart.clear()
                     moneyReceivedInput.text.clear()
                     updateCartUI()
-                    loadProducts() // Refresh inventory grid
-                    checkRestockAlert() // Re-check after sales
+                    loadProducts()
+                    checkRestockAlert()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Checkout failed", e)
@@ -662,13 +762,102 @@ class CounterActivity : ComponentActivity() {
         }
     }
 
+    private fun performCheckoutServerMode(total: Double, received: Double) {
+        // Disable button immediately to prevent double-tap (B1 constraint).
+        checkoutButton?.isEnabled = false
+        checkoutButton?.text = "PROCESSING..."
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                // Defense in depth: re-check open cash session before posting.
+                val db = AppDatabase.getDatabase(this@CounterActivity)
+                val session = db.cashSessionDao().getOpenSession()
+                if (session == null) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(this@CounterActivity, "Session expired or closed. Cannot process sale.", Toast.LENGTH_LONG).show()
+                        checkoutButton?.isEnabled = true
+                        checkoutButton?.text = "CHECKOUT"
+                    }
+                    return@launch
+                }
+
+                // Build the request using SERVER product IDs, not Room IDs.
+                val items = mutableListOf<SaleItemRequestDto>()
+                for ((localId, cartItem) in cart) {
+                    val serverId = serverIdByLocalId[localId]
+                    if (serverId == null) {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                this@CounterActivity,
+                                "'${cartItem.product.name}' is not a server product. Clear cart and try again.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            checkoutButton?.isEnabled = true
+                            checkoutButton?.text = "CHECKOUT"
+                        }
+                        return@launch
+                    }
+                    items.add(SaleItemRequestDto(productId = serverId, quantity = cartItem.quantity))
+                }
+
+                val response = ApiClient.service().createSale(SaleRequestDto(items = items))
+
+                // Success: cart clears ONLY here, after a successful 2xx response (B1 constraint).
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@CounterActivity, "Sale completed: #${response.id}", Toast.LENGTH_LONG).show()
+                    cart.clear()
+                    moneyReceivedInput.text.clear()
+                    updateCartUI()
+                    loadProducts()
+                    checkRestockAlert()
+                    checkoutButton?.isEnabled = true
+                    checkoutButton?.text = "CHECKOUT"
+                }
+            } catch (e: HttpException) {
+                Log.e(TAG, "Server checkout HTTP ${e.code()}", e)
+                withContext(Dispatchers.Main) {
+                    if (e.code() == 401) {
+                        TokenStore.clear(this@CounterActivity)
+                        Toast.makeText(this@CounterActivity, "Session expired. Please log in again.", Toast.LENGTH_LONG).show()
+                        startActivity(Intent(this@CounterActivity, CashierLoginActivity::class.java))
+                        finish()
+                        return@withContext
+                    }
+                    // Failure: cart preserved (B1 constraint).
+                    val msg = when (e.code()) {
+                        409 -> "Insufficient stock or invalid sale. Cart preserved."
+                        400 -> "Sale rejected by server. Cart preserved."
+                        else -> "Sale failed (${e.code()}). Cart preserved."
+                    }
+                    Toast.makeText(this@CounterActivity, msg, Toast.LENGTH_LONG).show()
+                    checkoutButton?.isEnabled = true
+                    checkoutButton?.text = "CHECKOUT"
+                }
+            } catch (e: IOException) {
+                Log.e(TAG, "Server checkout network error", e)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@CounterActivity, "Cannot reach server. Cart preserved.", Toast.LENGTH_LONG).show()
+                    checkoutButton?.isEnabled = true
+                    checkoutButton?.text = "CHECKOUT"
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Server checkout error", e)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@CounterActivity, "Sale error: ${e.localizedMessage}. Cart preserved.", Toast.LENGTH_LONG).show()
+                    checkoutButton?.isEnabled = true
+                    checkoutButton?.text = "CHECKOUT"
+                }
+            }
+        }
+    }
+
     private fun showShortageDialog(shortages: List<com.example.pos.data.StockShortage>) {
         val message = StringBuilder("The following items have insufficient stock:\n\n")
         for (s in shortages) {
             val deficit = s.requested - s.available
-            message.append("• ${s.productName}: Available ${s.available}, Requested ${s.requested} (Shortage: $deficit)\n")
+            message.append("\u2022 ${s.productName}: Available ${s.available}, Requested ${s.requested} (Shortage: $deficit)\n")
         }
-        
+
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle("Insufficient Inventory")
             .setMessage(message.toString())
@@ -678,7 +867,7 @@ class CounterActivity : ComponentActivity() {
 
     private fun playBeep() { try { toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 150) } catch (e: Exception) {} }
 
-    override fun onDestroy() { 
+    override fun onDestroy() {
         super.onDestroy()
         barcodeScannerController.stop()
         cameraExecutor.shutdown()
