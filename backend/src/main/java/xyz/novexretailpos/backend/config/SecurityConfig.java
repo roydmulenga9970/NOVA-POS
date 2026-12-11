@@ -7,6 +7,7 @@ import xyz.novexretailpos.backend.repository.EmployeeRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -155,6 +156,11 @@ public class SecurityConfig {
                                 "/api/auth/admin-login",
                                 "/api/auth/cashier-login"
                         ).permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/products/**")
+                                .hasAnyRole("ADMIN", "CASHIER")
+                        .requestMatchers(HttpMethod.POST, "/api/sales")
+                                .hasAnyRole("ADMIN", "CASHIER")
+                        .requestMatchers("/api/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .jwt(jwt -> jwt
