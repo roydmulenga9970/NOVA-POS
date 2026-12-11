@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        DEBUG BUILD ONLY. This file is under src/debug/ and is NOT included
+        in release builds. Release builds use the platform default
+        (cleartext HTTP blocked on targetSdk 28+, which this project targets).
+
+        Permits cleartext HTTP only to local test endpoints:
+        - localhost / 127.0.0.1: adb reverse for physical device testing
+        - 10.0.2.2: Android emulator host alias
+    -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>
