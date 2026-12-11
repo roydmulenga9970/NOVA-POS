@@ -62,6 +62,7 @@ public class Sale {
     public BigDecimal getTotal() { return total; }
     public PaymentMethod getPaymentMethod() { return paymentMethod; }
     public PaymentStatus getPaymentStatus() { return paymentStatus; }
+    public void markVoided() { this.paymentStatus = PaymentStatus.VOIDED; }
     public Instant getCreatedAt() { return createdAt; }
     public List<SaleItem> getItems() { return items; }
 }

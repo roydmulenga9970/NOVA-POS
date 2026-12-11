@@ -6,6 +6,7 @@ import xyz.novexretailpos.backend.dto.SaleResponse;
 import xyz.novexretailpos.backend.service.SaleService;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -24,6 +25,12 @@ public class SaleController {
     @ResponseStatus(HttpStatus.CREATED)
     public SaleResponse createSale(@Valid @RequestBody SaleRequest request) {
         return saleService.createSale(request);
+    }
+
+    @PostMapping("/{id}/void")
+    @PreAuthorize("hasRole('ADMIN')")
+    public SaleResponse voidSale(@PathVariable Long id) {
+        return saleService.voidSale(id);
     }
 
     @GetMapping

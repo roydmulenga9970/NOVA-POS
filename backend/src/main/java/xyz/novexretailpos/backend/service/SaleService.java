@@ -6,6 +6,7 @@ import xyz.novexretailpos.backend.dto.SaleRequest;
 import xyz.novexretailpos.backend.dto.SaleResponse;
 import xyz.novexretailpos.backend.entity.InventoryMovement;
 import xyz.novexretailpos.backend.entity.MovementType;
+import xyz.novexretailpos.backend.entity.PaymentStatus;
 import xyz.novexretailpos.backend.entity.Product;
 import xyz.novexretailpos.backend.entity.Sale;
 import xyz.novexretailpos.backend.entity.SaleItem;
@@ -166,6 +167,82 @@ public class SaleService {
                     "Sale #" + sale.getId()
             ));
         }
+
+        return toSaleResponse(sale);
+    }
+
+    @Transactional
+    public SaleResponse voidSale(Long saleId) {
+        Sale sale = saleRepository.findByIdForUpdate(saleId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Sale not found with ID: " + saleId
+                ));
+
+        if (sale.getPaymentStatus() == PaymentStatus.VOIDED) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Sale " + saleId + " has already been voided."
+            );
+        }
+
+        // Force-load items inside the transaction while the sale row is locked.
+        List<SaleItem> items = sale.getItems();
+        if (items.isEmpty()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Sale " + saleId + " has no items to void."
+            );
+        }
+
+        // Lock products in ASCENDING ID order — matches createSale's lock order,
+        // which is what prevents deadlock with a concurrent sale creation.
+        TreeSet<Long> productIds = new TreeSet<>();
+        for (SaleItem item : items) {
+            productIds.add(item.getProduct().getId());
+        }
+
+        Map<Long, Product> lockedProducts = new LinkedHashMap<>();
+        for (Long productId : productIds) {
+            Product product = productRepository.findByIdForUpdate(productId)
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "Product not found with ID: " + productId
+                    ));
+            lockedProducts.put(productId, product);
+        }
+
+        // Restore stock and record audit movements, all in this transaction.
+        for (SaleItem item : items) {
+            Product product = lockedProducts.get(item.getProduct().getId());
+
+            int before = product.getQuantity();
+            int after;
+            try {
+                after = Math.addExact(before, item.getQuantity());
+            } catch (ArithmeticException exception) {
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Restoring stock for product " + product.getId()
+                                + " would exceed the maximum supported quantity."
+                );
+            }
+
+            product.setQuantity(after);
+            productRepository.save(product);
+
+            movementRepository.save(new InventoryMovement(
+                    product,
+                    MovementType.STOCK_IN,
+                    item.getQuantity(),
+                    before,
+                    after,
+                    "Void of Sale #" + saleId
+            ));
+        }
+
+        sale.markVoided();
+        saleRepository.save(sale);
 
         return toSaleResponse(sale);
     }

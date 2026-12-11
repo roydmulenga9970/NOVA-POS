@@ -234,6 +234,7 @@ CREATE INDEX IF NOT EXISTS idx_sale_items_product
 ON sale_items (product_id);
 
 GRANT SELECT, INSERT ON sales TO novex_app;
+GRANT UPDATE ON sales TO novex_app;
 GRANT SELECT, INSERT ON sale_items TO novex_app;
 
 GRANT USAGE, SELECT ON SEQUENCE sales_id_seq TO novex_app;
