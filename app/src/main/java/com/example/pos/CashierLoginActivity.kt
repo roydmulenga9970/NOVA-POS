@@ -5,25 +5,38 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.constraintlayout.widget.ConstraintLayout
-import androidx.constraintlayout.widget.ConstraintSet
+import androidx.lifecycle.lifecycleScope
+import com.example.pos.network.ApiClient
+import com.example.pos.network.FeatureFlags
+import com.example.pos.network.TokenStore
+import com.example.pos.network.dto.CashierLoginRequestDto
+import kotlinx.coroutines.launch
+import retrofit2.HttpException
+import java.io.IOException
 
 class CashierLoginActivity : ComponentActivity() {
 
-    private lateinit var staffSpinner: Spinner
+    private var staffSpinner: Spinner? = null
+    private var staffNameEdit: EditText? = null
     private lateinit var pinDisplay: TextView
     private var currentPin = ""
     private var selectedStaff = ""
-    
+    private var isSubmitting = false
+
     private val cashierPrefs by lazy { getSharedPreferences("CashierPrefs", Context.MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (FeatureFlags.SERVER_MODE) {
+            ApiClient.init(this)
+        }
 
         val rootLayout = ConstraintLayout(this).apply {
             id = View.generateViewId()
@@ -56,8 +69,9 @@ class CashierLoginActivity : ComponentActivity() {
         }
 
         val allCashiers = cashierPrefs.all.keys.toList()
-        
-        if (allCashiers.isEmpty()) {
+
+        // Legacy mode: require pre-existing local cashiers. ServerMode: free-form name.
+        if (!FeatureFlags.SERVER_MODE && allCashiers.isEmpty()) {
             val errorText = TextView(this).apply {
                 text = "No cashiers registered.\n\nPlease log in as Admin to add staff in Settings."
                 textSize = resources.getDimension(com.intuit.ssp.R.dimen._12ssp)
@@ -80,22 +94,36 @@ class CashierLoginActivity : ComponentActivity() {
             return
         }
 
-        staffSpinner = Spinner(this).apply {
-            id = View.generateViewId()
-            val params = LinearLayout.LayoutParams(-1, -2)
-            params.bottomMargin = resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._24sdp)
-            layoutParams = params
-        }
-
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, allCashiers)
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        staffSpinner.adapter = adapter
-        
-        staffSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                selectedStaff = allCashiers[position]
+        if (FeatureFlags.SERVER_MODE) {
+            staffNameEdit = EditText(this).apply {
+                id = View.generateViewId()
+                hint = "Cashier name (as on server)"
+                inputType = InputType.TYPE_CLASS_TEXT
+                textSize = resources.getDimension(com.intuit.ssp.R.dimen._12ssp)
+                val params = LinearLayout.LayoutParams(-1, -2)
+                params.bottomMargin = resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._24sdp)
+                layoutParams = params
             }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
+            container.addView(title)
+            container.addView(staffNameEdit)
+        } else {
+            staffSpinner = Spinner(this).apply {
+                id = View.generateViewId()
+                val params = LinearLayout.LayoutParams(-1, -2)
+                params.bottomMargin = resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._24sdp)
+                layoutParams = params
+            }
+            val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, allCashiers)
+            adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            staffSpinner!!.adapter = adapter
+            staffSpinner!!.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    selectedStaff = allCashiers[position]
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+            container.addView(title)
+            container.addView(staffSpinner)
         }
 
         pinDisplay = TextView(this).apply {
@@ -122,8 +150,6 @@ class CashierLoginActivity : ComponentActivity() {
             gridLayout.addView(createNumberButton(label))
         }
 
-        container.addView(title)
-        container.addView(staffSpinner)
         container.addView(pinDisplay)
         container.addView(gridLayout)
         scrollView.addView(container)
@@ -140,13 +166,13 @@ class CashierLoginActivity : ComponentActivity() {
             textSize = resources.getDimension(com.intuit.ssp.R.dimen._18ssp)
             setTextColor(Color.WHITE)
             setBackgroundColor(if (label == "OK") Color.parseColor("#4CAF50") else if (label == "C") Color.parseColor("#F44336") else Color.parseColor("#2196F3"))
-            
+
             val params = GridLayout.LayoutParams()
             params.width = size
             params.height = size
             params.setMargins(margin, margin, margin, margin)
             layoutParams = params
-            
+
             setOnClickListener {
                 handleInput(label)
             }
@@ -154,6 +180,7 @@ class CashierLoginActivity : ComponentActivity() {
     }
 
     private fun handleInput(input: String) {
+        if (isSubmitting) return
         when (input) {
             "C" -> {
                 currentPin = ""
@@ -162,10 +189,12 @@ class CashierLoginActivity : ComponentActivity() {
             "OK" -> {
                 if (currentPin.length < 4) {
                     Toast.makeText(this, "PIN must be at least 4 digits", Toast.LENGTH_SHORT).show()
+                } else if (FeatureFlags.SERVER_MODE) {
+                    submitToServer(currentPin)
                 } else {
                     val savedPin = cashierPrefs.getString(selectedStaff, "")
                     if (savedPin == currentPin) {
-                        navigateToDashboard()
+                        navigateToDashboard(selectedStaff)
                     } else {
                         Toast.makeText(this, "Incorrect PIN", Toast.LENGTH_SHORT).show()
                         currentPin = ""
@@ -182,6 +211,50 @@ class CashierLoginActivity : ComponentActivity() {
         }
     }
 
+    private fun submitToServer(pin: String) {
+        val name = staffNameEdit?.text?.toString()?.trim().orEmpty()
+        if (name.isEmpty()) {
+            Toast.makeText(this, "Please enter your name", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isSubmitting = true
+        pinDisplay.text = "Verifying..."
+        lifecycleScope.launch {
+            try {
+                val response = ApiClient.service().cashierLogin(
+                    CashierLoginRequestDto(name = name, pin = pin)
+                )
+                TokenStore.save(
+                    this@CashierLoginActivity,
+                    TokenStore.Identity(
+                        token = response.accessToken,
+                        employeeId = response.employeeId,
+                        name = response.name,
+                        role = response.role,
+                        expiresAtIso = response.expiresAt
+                    )
+                )
+                navigateToDashboard(response.name)
+            } catch (e: HttpException) {
+                val msg = if (e.code() == 401) "Invalid name or PIN" else "Login failed (${e.code()})"
+                Toast.makeText(this@CashierLoginActivity, msg, Toast.LENGTH_SHORT).show()
+                currentPin = ""
+                updateDisplay()
+                isSubmitting = false
+            } catch (e: IOException) {
+                Toast.makeText(this@CashierLoginActivity, "Cannot reach server. Check connection.", Toast.LENGTH_LONG).show()
+                currentPin = ""
+                updateDisplay()
+                isSubmitting = false
+            } catch (e: Exception) {
+                Toast.makeText(this@CashierLoginActivity, "Login error: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                currentPin = ""
+                updateDisplay()
+                isSubmitting = false
+            }
+        }
+    }
+
     private fun updateDisplay() {
         if (currentPin.isEmpty()) {
             pinDisplay.text = "Enter PIN"
@@ -192,10 +265,10 @@ class CashierLoginActivity : ComponentActivity() {
         }
     }
 
-    private fun navigateToDashboard() {
+    private fun navigateToDashboard(name: String) {
         val intent = Intent(this, AdminDashboardActivity::class.java).apply {
             putExtra("IS_CASHIER", true)
-            putExtra("STAFF_NAME", selectedStaff)
+            putExtra("STAFF_NAME", name)
         }
         startActivity(intent)
         finish()

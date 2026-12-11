@@ -8,22 +8,37 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.*
+import android.widget.Button
+import android.widget.GridLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.lifecycle.lifecycleScope
+import com.example.pos.network.ApiClient
+import com.example.pos.network.FeatureFlags
+import com.example.pos.network.TokenStore
+import com.example.pos.network.dto.AdminLoginRequestDto
+import kotlinx.coroutines.launch
+import retrofit2.HttpException
+import java.io.IOException
 
 class AdminLoginActivity : ComponentActivity() {
 
     private lateinit var pinDisplay: TextView
     private var currentPin = ""
+    private var isSubmitting = false
     private val prefs by lazy { getSharedPreferences("AdminPrefs", Context.MODE_PRIVATE) }
-    
-    private val DEFAULT_ADMIN_PIN = "1234" 
+
+    private val DEFAULT_ADMIN_PIN = "1234"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        if (!prefs.contains("admin_pin")) {
+        if (FeatureFlags.SERVER_MODE) {
+            ApiClient.init(this)
+        } else if (!prefs.contains("admin_pin")) {
             prefs.edit().putString("admin_pin", DEFAULT_ADMIN_PIN).apply()
         }
 
@@ -98,13 +113,13 @@ class AdminLoginActivity : ComponentActivity() {
             textSize = resources.getDimension(com.intuit.ssp.R.dimen._18ssp)
             setTextColor(Color.WHITE)
             setBackgroundColor(if (label == "OK") Color.parseColor("#4CAF50") else if (label == "C") Color.parseColor("#F44336") else Color.parseColor("#2196F3"))
-            
+
             val params = GridLayout.LayoutParams()
             params.width = size
             params.height = size
             params.setMargins(margin, margin, margin, margin)
             layoutParams = params
-            
+
             setOnClickListener {
                 handleInput(label)
             }
@@ -112,6 +127,7 @@ class AdminLoginActivity : ComponentActivity() {
     }
 
     private fun handleInput(input: String) {
+        if (isSubmitting) return
         when (input) {
             "C" -> {
                 currentPin = ""
@@ -120,6 +136,8 @@ class AdminLoginActivity : ComponentActivity() {
             "OK" -> {
                 if (currentPin.length < 4) {
                     Toast.makeText(this, "PIN must be at least 4 digits", Toast.LENGTH_SHORT).show()
+                } else if (FeatureFlags.SERVER_MODE) {
+                    submitToServer(currentPin)
                 } else {
                     val savedPin = prefs.getString("admin_pin", DEFAULT_ADMIN_PIN)
                     if (savedPin == currentPin) {
@@ -136,6 +154,43 @@ class AdminLoginActivity : ComponentActivity() {
                     currentPin += input
                     updateDisplay()
                 }
+            }
+        }
+    }
+
+    private fun submitToServer(pin: String) {
+        isSubmitting = true
+        pinDisplay.text = "Verifying..."
+        lifecycleScope.launch {
+            try {
+                val response = ApiClient.service().adminLogin(AdminLoginRequestDto(pin = pin))
+                TokenStore.save(
+                    this@AdminLoginActivity,
+                    TokenStore.Identity(
+                        token = response.accessToken,
+                        employeeId = response.employeeId,
+                        name = response.name,
+                        role = response.role,
+                        expiresAtIso = response.expiresAt
+                    )
+                )
+                navigateToDashboard()
+            } catch (e: HttpException) {
+                val msg = if (e.code() == 401) "Invalid PIN" else "Login failed (${e.code()})"
+                Toast.makeText(this@AdminLoginActivity, msg, Toast.LENGTH_SHORT).show()
+                currentPin = ""
+                updateDisplay()
+                isSubmitting = false
+            } catch (e: IOException) {
+                Toast.makeText(this@AdminLoginActivity, "Cannot reach server. Check connection.", Toast.LENGTH_LONG).show()
+                currentPin = ""
+                updateDisplay()
+                isSubmitting = false
+            } catch (e: Exception) {
+                Toast.makeText(this@AdminLoginActivity, "Login error: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                currentPin = ""
+                updateDisplay()
+                isSubmitting = false
             }
         }
     }
