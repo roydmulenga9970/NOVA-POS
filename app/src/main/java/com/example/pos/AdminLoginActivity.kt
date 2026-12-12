@@ -5,10 +5,12 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -28,6 +30,7 @@ import java.io.IOException
 class AdminLoginActivity : ComponentActivity() {
 
     private lateinit var pinDisplay: TextView
+    private var pinEditText: EditText? = null
     private var currentPin = ""
     private var isSubmitting = false
     private val prefs by lazy { getSharedPreferences("AdminPrefs", Context.MODE_PRIVATE) }
@@ -72,6 +75,44 @@ class AdminLoginActivity : ComponentActivity() {
             setPadding(0, 0, 0, resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._24sdp))
         }
 
+        container.addView(title)
+
+        if (FeatureFlags.SERVER_MODE) {
+            pinEditText = EditText(this).apply {
+                id = View.generateViewId()
+                hint = "Admin password (letters and numbers)"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                textSize = resources.getDimension(com.intuit.ssp.R.dimen._14ssp)
+                val params = LinearLayout.LayoutParams(-1, -2)
+                params.bottomMargin = resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._16sdp)
+                layoutParams = params
+            }
+            container.addView(pinEditText)
+
+            val loginBtn = Button(this).apply {
+                text = "LOGIN"
+                textSize = resources.getDimension(com.intuit.ssp.R.dimen._14ssp)
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#4CAF50"))
+                val params = LinearLayout.LayoutParams(-1, -2)
+                layoutParams = params
+                setOnClickListener {
+                    val password = pinEditText?.text?.toString().orEmpty()
+                    if (password.isEmpty()) {
+                        Toast.makeText(this@AdminLoginActivity, "Please enter password", Toast.LENGTH_SHORT).show()
+                    } else {
+                        submitToServer(password)
+                    }
+                }
+            }
+            container.addView(loginBtn)
+
+            scrollView.addView(container)
+            rootLayout.addView(scrollView)
+            setContentView(rootLayout)
+            return
+        }
+
         pinDisplay = TextView(this).apply {
             id = View.generateViewId()
             text = "Enter PIN"
@@ -96,7 +137,6 @@ class AdminLoginActivity : ComponentActivity() {
             gridLayout.addView(createNumberButton(label))
         }
 
-        container.addView(title)
         container.addView(pinDisplay)
         container.addView(gridLayout)
         scrollView.addView(container)
@@ -136,8 +176,6 @@ class AdminLoginActivity : ComponentActivity() {
             "OK" -> {
                 if (currentPin.length < 4) {
                     Toast.makeText(this, "PIN must be at least 4 digits", Toast.LENGTH_SHORT).show()
-                } else if (FeatureFlags.SERVER_MODE) {
-                    submitToServer(currentPin)
                 } else {
                     val savedPin = prefs.getString("admin_pin", DEFAULT_ADMIN_PIN)
                     if (savedPin == currentPin) {
@@ -158,12 +196,13 @@ class AdminLoginActivity : ComponentActivity() {
         }
     }
 
-    private fun submitToServer(pin: String) {
+    private fun submitToServer(password: String) {
+        if (isSubmitting) return
         isSubmitting = true
-        pinDisplay.text = "Verifying..."
+        pinEditText?.isEnabled = false
         lifecycleScope.launch {
             try {
-                val response = ApiClient.service().adminLogin(AdminLoginRequestDto(pin = pin))
+                val response = ApiClient.service().adminLogin(AdminLoginRequestDto(pin = password))
                 TokenStore.save(
                     this@AdminLoginActivity,
                     TokenStore.Identity(
@@ -176,20 +215,18 @@ class AdminLoginActivity : ComponentActivity() {
                 )
                 navigateToDashboard()
             } catch (e: HttpException) {
-                val msg = if (e.code() == 401) "Invalid PIN" else "Login failed (${e.code()})"
+                val msg = if (e.code() == 401) "Invalid password" else "Login failed (${e.code()})"
                 Toast.makeText(this@AdminLoginActivity, msg, Toast.LENGTH_SHORT).show()
-                currentPin = ""
-                updateDisplay()
+                pinEditText?.isEnabled = true
+                pinEditText?.text?.clear()
                 isSubmitting = false
             } catch (e: IOException) {
                 Toast.makeText(this@AdminLoginActivity, "Cannot reach server. Check connection.", Toast.LENGTH_LONG).show()
-                currentPin = ""
-                updateDisplay()
+                pinEditText?.isEnabled = true
                 isSubmitting = false
             } catch (e: Exception) {
                 Toast.makeText(this@AdminLoginActivity, "Login error: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                currentPin = ""
-                updateDisplay()
+                pinEditText?.isEnabled = true
                 isSubmitting = false
             }
         }
@@ -200,7 +237,7 @@ class AdminLoginActivity : ComponentActivity() {
             pinDisplay.text = "Enter PIN"
             pinDisplay.setTextColor(Color.GRAY)
         } else {
-            pinDisplay.text = "•".repeat(currentPin.length)
+            pinDisplay.text = "\u2022".repeat(currentPin.length)
             pinDisplay.setTextColor(Color.BLACK)
         }
     }

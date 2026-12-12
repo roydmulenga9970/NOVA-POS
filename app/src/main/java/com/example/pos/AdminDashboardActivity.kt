@@ -27,6 +27,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
+import com.example.pos.network.ApiClient
+import com.example.pos.network.FeatureFlags
+import com.example.pos.network.TokenStore
+import com.example.pos.network.dto.OverviewResponseDto
+import com.example.pos.network.dto.SaleResponseDto
+import retrofit2.HttpException
+import java.io.IOException
+import java.time.Instant
+import java.time.LocalDate
 
 class AdminDashboardActivity : ComponentActivity() {
 
@@ -66,6 +75,9 @@ class AdminDashboardActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (FeatureFlags.SERVER_MODE) {
+            ApiClient.init(this)
+        }
 
         isCashierMode = intent.getBooleanExtra("IS_CASHIER", false)
         staffName = if (isCashierMode) {
@@ -419,8 +431,23 @@ class AdminDashboardActivity : ComponentActivity() {
                     set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
                 }.timeInMillis
                 
-                val netSales = db.saleDao().getTodayNetSales(startOfDay) ?: 0.0
-                val transactions = db.saleDao().getTodayTransactionCount(startOfDay)
+                var netSales: Double
+                var transactions: Int
+                if (FeatureFlags.SERVER_MODE) {
+                    try {
+                        val today = LocalDate.now().toString()
+                        val ov = ApiClient.service().getOverview(fromIsoDate = today, toIsoDate = today)
+                        netSales = ov.revenue
+                        transactions = ov.completedSales.toInt()
+                    } catch (e: Exception) {
+                        Log.e("AdminDashboard", "Server overview failed, using Room", e)
+                        netSales = db.saleDao().getTodayNetSales(startOfDay) ?: 0.0
+                        transactions = db.saleDao().getTodayTransactionCount(startOfDay)
+                    }
+                } else {
+                    netSales = db.saleDao().getTodayNetSales(startOfDay) ?: 0.0
+                    transactions = db.saleDao().getTodayTransactionCount(startOfDay)
+                }
                 val lowStock = db.productDao().getLowStockProducts()
                 val topSellers = db.saleDao().getTopSellers()
 
@@ -494,7 +521,28 @@ class AdminDashboardActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val db = AppDatabase.getDatabase(this@AdminDashboardActivity)
-                val sales = db.saleDao().getRecentSales(100)
+                val sales: List<Sale> = if (FeatureFlags.SERVER_MODE) {
+                    try {
+                        val serverSales = ApiClient.service().getSales()
+                        serverSales.map { dto ->
+                            Sale(
+                                id = dto.id.toInt(),
+                                timestamp = Instant.parse(dto.createdAt).toEpochMilli(),
+                                totalAmount = dto.total,
+                                amountReceived = dto.total,
+                                changeGiven = 0.0,
+                                isVoided = dto.paymentStatus == "VOIDED",
+                                isSynced = true,
+                                sessionId = null
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.e("AdminDashboard", "Server sales fetch failed, using Room", e)
+                        db.saleDao().getRecentSales(100)
+                    }
+                } else {
+                    db.saleDao().getRecentSales(100)
+                }
 
                 withContext(Dispatchers.Main) {
                     if (sales.isEmpty()) {
