@@ -1,6 +1,7 @@
 package xyz.novexretailpos.backend.service;
 
 import xyz.novexretailpos.backend.dto.ProductRequest;
+import xyz.novexretailpos.backend.entity.Business;
 import xyz.novexretailpos.backend.entity.InventoryMovement;
 import xyz.novexretailpos.backend.entity.MovementType;
 import xyz.novexretailpos.backend.entity.Product;
@@ -31,7 +32,7 @@ public class ProductService {
     }
 
     @Transactional
-    public Product createProduct(ProductRequest request) {
+    public Product createProduct(Business business, ProductRequest request) {
         String barcode = request.getBarcode();
 
         if (barcode == null || barcode.isBlank()) {
@@ -39,9 +40,10 @@ public class ProductService {
         } else {
             barcode = barcode.trim();
 
-            if (productRepository.existsByBarcode(barcode)) {
+            if (productRepository.existsByBusinessIdAndBarcode(business.getId(), barcode)) {
                 throw new ResponseStatusException(
-                        HttpStatus.CONFLICT, "Barcode already exists: " + barcode);
+                        HttpStatus.CONFLICT,
+                        "Barcode already exists in this business: " + barcode);
             }
         }
 
@@ -51,38 +53,39 @@ public class ProductService {
                 request.getQuantity(),
                 barcode
         );
+        product.setBusiness(business);
 
         Product savedProduct = saveWithBarcodeConflictHandling(product);
 
         if (savedProduct.getQuantity() > 0) {
-            inventoryMovementRepository.save(
-                    new InventoryMovement(
-                            savedProduct,
-                            MovementType.INITIAL_STOCK,
-                            savedProduct.getQuantity(),
-                            0,
-                            savedProduct.getQuantity(),
-                            "Initial product stock"
-                    )
+            InventoryMovement movement = new InventoryMovement(
+                    savedProduct,
+                    MovementType.INITIAL_STOCK,
+                    savedProduct.getQuantity(),
+                    0,
+                    savedProduct.getQuantity(),
+                    "Initial product stock"
             );
+            movement.setBusiness(business);
+            inventoryMovementRepository.save(movement);
         }
 
         return savedProduct;
     }
 
-    public List<Product> getAllProducts() {
-        return productRepository.findAll();
+    public List<Product> getAllProducts(Business business) {
+        return productRepository.findByBusinessIdOrderByNameAsc(business.getId());
     }
 
-    public Product getProductById(Long id) {
-        return productRepository.findById(id)
+    public Product getProductById(Business business, Long id) {
+        return productRepository.findByIdAndBusinessId(id, business.getId())
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "Product not found with ID: " + id));
     }
 
     @Transactional
-    public Product updateProduct(Long id, ProductRequest request) {
-        Product existingProduct = getProductById(id);
+    public Product updateProduct(Business business, Long id, ProductRequest request) {
+        Product existingProduct = getProductById(business, id);
 
         if (request.getQuantity() != null
                 && !request.getQuantity().equals(existingProduct.getQuantity())) {
@@ -99,9 +102,11 @@ public class ProductService {
         } else {
             barcode = barcode.trim();
 
-            if (productRepository.existsByBarcodeAndIdNot(barcode, id)) {
+            if (productRepository.existsByBusinessIdAndBarcodeAndIdNot(
+                    business.getId(), barcode, id)) {
                 throw new ResponseStatusException(
-                        HttpStatus.CONFLICT, "Barcode already exists: " + barcode);
+                        HttpStatus.CONFLICT,
+                        "Barcode already exists in this business: " + barcode);
             }
         }
 
@@ -113,8 +118,8 @@ public class ProductService {
     }
 
     @Transactional
-    public void deleteProduct(Long id) {
-        Product product = getProductById(id);
+    public void deleteProduct(Business business, Long id) {
+        Product product = getProductById(business, id);
 
         if (inventoryMovementRepository.existsByProduct_Id(id)) {
             throw new ResponseStatusException(
@@ -135,7 +140,10 @@ public class ProductService {
                 if (cause instanceof org.hibernate.exception.ConstraintViolationException violation
                         && "ux_products_barcode".equals(violation.getConstraintName())) {
                     throw new ResponseStatusException(
-                            HttpStatus.CONFLICT, "Barcode already exists");
+                            HttpStatus.CONFLICT,
+                            "Barcode already exists. Note: today the database enforces "
+                                    + "barcode uniqueness globally; two businesses cannot share "
+                                    + "a barcode until the V2 migration swaps the index.");
                 }
 
                 cause = cause.getCause();
@@ -149,6 +157,9 @@ public class ProductService {
         for (int attempt = 0; attempt < 20; attempt++) {
             String barcode = generateBarcodeCandidate();
 
+            // Global check on purpose: DB index is still globally unique until V2.
+            // Using a business-scoped check here would risk generating a barcode
+            // that passes service-layer validation but fails the DB unique index.
             if (!productRepository.existsByBarcode(barcode)) {
                 return barcode;
             }
