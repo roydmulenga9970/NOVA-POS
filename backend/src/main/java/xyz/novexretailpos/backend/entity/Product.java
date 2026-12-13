@@ -23,6 +23,10 @@ public class Product {
     @Column(name = "low_stock_threshold", nullable = false)
     private Integer lowStockThreshold = 5;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "business_id")
+    private Business business;
+
     protected Product() {
         // Required by JPA
     }
@@ -102,4 +106,7 @@ public class Product {
         }
         this.barcode = trimmed;
     }
+
+    public Business getBusiness() { return business; }
+    public void setBusiness(Business business) { this.business = business; }
 }

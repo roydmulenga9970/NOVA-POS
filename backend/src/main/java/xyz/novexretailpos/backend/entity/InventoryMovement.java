@@ -15,6 +15,10 @@ public class InventoryMovement {
     @JoinColumn(name = "product_id", nullable = false)
     private Product product;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "business_id")
+    private Business business;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "movement_type", nullable = false, length = 20)
     private MovementType movementType;
@@ -68,6 +72,9 @@ public class InventoryMovement {
     public Product getProduct() {
         return product;
     }
+
+    public Business getBusiness() { return business; }
+    public void setBusiness(Business business) { this.business = business; }
 
     public MovementType getMovementType() {
         return movementType;

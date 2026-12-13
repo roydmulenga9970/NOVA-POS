@@ -34,6 +34,10 @@ public class Sale {
     @OneToMany(mappedBy = "sale", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<SaleItem> items = new ArrayList<>();
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "business_id")
+    private Business business;
+
     protected Sale() {
         // Required by JPA.
     }
@@ -65,4 +69,6 @@ public class Sale {
     public void markVoided() { this.paymentStatus = PaymentStatus.VOIDED; }
     public Instant getCreatedAt() { return createdAt; }
     public List<SaleItem> getItems() { return items; }
+    public Business getBusiness() { return business; }
+    public void setBusiness(Business business) { this.business = business; }
 }

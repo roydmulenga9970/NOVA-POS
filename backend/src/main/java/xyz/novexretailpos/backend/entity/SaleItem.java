@@ -19,6 +19,10 @@ public class SaleItem {
     @JoinColumn(name = "product_id", nullable = false)
     private Product product;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "business_id")
+    private Business business;
+
     @Column(name = "product_name", nullable = false)
     private String productName;
 
@@ -61,6 +65,8 @@ public class SaleItem {
     public Long getId() { return id; }
     public Sale getSale() { return sale; }
     public Product getProduct() { return product; }
+    public Business getBusiness() { return business; }
+    public void setBusiness(Business business) { this.business = business; }
     public String getProductName() { return productName; }
     public String getBarcode() { return barcode; }
     public Integer getQuantity() { return quantity; }
