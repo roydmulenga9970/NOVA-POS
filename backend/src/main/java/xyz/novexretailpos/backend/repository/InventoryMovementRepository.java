@@ -10,9 +10,10 @@ import java.util.List;
 public interface InventoryMovementRepository
         extends JpaRepository<InventoryMovement, Long> {
 
-    List<InventoryMovement> findByProduct_IdOrderByCreatedAtDescIdDesc(
-            Long productId
+    List<InventoryMovement> findByProduct_IdAndBusiness_IdOrderByCreatedAtDescIdDesc(
+            Long productId,
+            Long businessId
     );
 
-    boolean existsByProduct_Id(Long productId);
+    boolean existsByProduct_IdAndBusiness_Id(Long productId, Long businessId);
 }

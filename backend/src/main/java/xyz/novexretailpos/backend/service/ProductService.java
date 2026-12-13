@@ -121,7 +121,7 @@ public class ProductService {
     public void deleteProduct(Business business, Long id) {
         Product product = getProductById(business, id);
 
-        if (inventoryMovementRepository.existsByProduct_Id(id)) {
+        if (inventoryMovementRepository.existsByProduct_IdAndBusiness_Id(id, business.getId())) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "Product cannot be deleted because it has inventory movement history.");

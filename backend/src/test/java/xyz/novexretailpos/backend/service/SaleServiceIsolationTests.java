@@ -27,7 +27,6 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 
 /**
@@ -142,7 +141,6 @@ class SaleServiceIsolationTests {
         saleService.createSale(business, singleItemRequest(1L, 2));
 
         verify(productRepository).findByIdForUpdateAndBusinessId(1L, 10L);
-        verify(productRepository, never()).findByIdForUpdate(anyLong());
     }
 
     @Test

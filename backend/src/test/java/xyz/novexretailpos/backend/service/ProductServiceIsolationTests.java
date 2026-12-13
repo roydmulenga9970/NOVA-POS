@@ -153,7 +153,7 @@ class ProductServiceIsolationTests {
         Product product = new Product("A", BigDecimal.ONE, 1, "111");
         when(productRepository.findByIdAndBusinessId(5L, 10L))
                 .thenReturn(Optional.of(product));
-        when(inventoryMovementRepository.existsByProduct_Id(5L)).thenReturn(false);
+        when(inventoryMovementRepository.existsByProduct_IdAndBusiness_Id(5L, 10L)).thenReturn(false);
 
         productService.deleteProduct(business, 5L);
 

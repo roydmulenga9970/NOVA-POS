@@ -123,6 +123,8 @@ public class SecurityConfig {
                                 .hasAnyRole("ADMIN", "OWNER")
                         .requestMatchers(HttpMethod.GET, "/api/sales/**")
                                 .hasAnyRole("ADMIN", "OWNER")
+                        .requestMatchers("/api/inventory/**")
+                                .hasAnyRole("ADMIN", "OWNER")
                         .requestMatchers("/api/businesses/**").hasRole("OWNER")
                         .requestMatchers("/api/**").hasRole("ADMIN")
                         .anyRequest().authenticated())

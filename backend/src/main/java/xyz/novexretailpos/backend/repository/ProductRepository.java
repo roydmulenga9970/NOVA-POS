@@ -14,21 +14,16 @@ import java.util.List;
 @Repository
 public interface ProductRepository extends JpaRepository<Product, Long> {
 
-    // ---- Legacy global-scoped methods ----
-    // Still used by InventoryService and SaleService until their Phase E.5.4/E.5.5
-    // isolation work lands. Will be removed in a later cleanup commit.
-    // ProductService no longer calls any of these.
+    // ---- Global barcode checks (intentionally global until V2) ----
+    // The database still enforces barcode uniqueness globally (ux_products_barcode).
+    // ProductService.generateUniqueBarcode calls existsByBarcode on purpose.
+    // existsByBarcodeAndIdNot has no main-code callers. Both go away or become
+    // business-scoped when V2 swaps the index. All other product lookups,
+    // locks and listings are business-scoped (see below).
 
     boolean existsByBarcode(String barcode);
 
     boolean existsByBarcodeAndIdNot(String barcode, Long id);
-
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT p FROM Product p WHERE p.id = :id")
-    Optional<Product> findByIdForUpdate(@Param("id") Long id);
-
-    @Query("SELECT p FROM Product p WHERE p.quantity <= p.lowStockThreshold ORDER BY p.quantity ASC")
-    List<Product> findLowStockProducts();
 
     // ---- Business-scoped methods ----
     // Used by ProductService (Phase E.5.3). Every product lookup, uniqueness
