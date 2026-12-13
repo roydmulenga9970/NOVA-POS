@@ -104,6 +104,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(
                                 "/actuator/health",
+                "/api/health",
                                 "/api/auth/admin-login",
                                 "/api/auth/cashier-login",
                                 "/api/auth/owner-login",
@@ -127,6 +128,7 @@ public class SecurityConfig {
                                 .hasAnyRole("ADMIN", "OWNER")
                         .requestMatchers("/api/businesses/**").hasRole("OWNER")
                         .requestMatchers("/api/employees/**").hasAnyRole("ADMIN", "OWNER")
+                        .requestMatchers("/api/analytics/**").hasAnyRole("ADMIN", "OWNER")
                         .requestMatchers("/api/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2

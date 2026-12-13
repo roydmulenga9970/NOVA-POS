@@ -66,11 +66,13 @@ public interface AnalyticsRepository extends Repository<Sale, Long> {
             COUNT(s.id) AS "completedSales",
             COALESCE(AVG(s.total), 0) AS "averageSaleValue"
         FROM sales s
-        WHERE s.payment_status = 'PAID'
+        WHERE s.business_id = :businessId
+          AND s.payment_status = 'PAID'
           AND s.created_at >= :startInclusive
           AND s.created_at < :endExclusive
         """, nativeQuery = true)
     OverviewProjection findOverview(
+            @Param("businessId") Long businessId,
             @Param("startInclusive") Instant startInclusive,
             @Param("endExclusive") Instant endExclusive
     );
@@ -81,13 +83,15 @@ public interface AnalyticsRepository extends Repository<Sale, Long> {
             COALESCE(SUM(s.total), 0) AS "revenue",
             COUNT(s.id) AS "salesCount"
         FROM sales s
-        WHERE s.payment_status = 'PAID'
+        WHERE s.business_id = :businessId
+          AND s.payment_status = 'PAID'
           AND s.created_at >= :startInclusive
           AND s.created_at < :endExclusive
         GROUP BY "saleDate"
         ORDER BY "saleDate" ASC
         """, nativeQuery = true)
     List<DailySalesProjection> findDailySales(
+            @Param("businessId") Long businessId,
             @Param("startInclusive") Instant startInclusive,
             @Param("endExclusive") Instant endExclusive,
             @Param("timezone") String timezone
@@ -102,7 +106,8 @@ public interface AnalyticsRepository extends Repository<Sale, Long> {
             SUM(si.line_total) AS "revenue"
         FROM sale_items si
         JOIN sales s ON s.id = si.sale_id
-        WHERE s.payment_status = 'PAID'
+        WHERE s.business_id = :businessId
+          AND s.payment_status = 'PAID'
           AND s.created_at >= :startInclusive
           AND s.created_at < :endExclusive
         GROUP BY si.product_id
@@ -110,6 +115,7 @@ public interface AnalyticsRepository extends Repository<Sale, Long> {
         LIMIT :resultLimit
         """, nativeQuery = true)
     List<TopProductProjection> findTopProducts(
+            @Param("businessId") Long businessId,
             @Param("startInclusive") Instant startInclusive,
             @Param("endExclusive") Instant endExclusive,
             @Param("resultLimit") int resultLimit
@@ -124,8 +130,9 @@ public interface AnalyticsRepository extends Repository<Sale, Long> {
                 WHERE p.quantity <= p.low_stock_threshold
             ) AS "lowStockCount"
         FROM products p
+        WHERE p.business_id = :businessId
         """, nativeQuery = true)
-    InventoryOverviewProjection findInventoryOverview();
+    InventoryOverviewProjection findInventoryOverview(@Param("businessId") Long businessId);
 
     @Query(value = """
         SELECT
@@ -134,10 +141,11 @@ public interface AnalyticsRepository extends Repository<Sale, Long> {
             p.quantity AS "quantity",
             p.low_stock_threshold AS "lowStockThreshold"
         FROM products p
-        WHERE p.quantity <= p.low_stock_threshold
+        WHERE p.business_id = :businessId
+          AND p.quantity <= p.low_stock_threshold
         ORDER BY p.quantity ASC, p.name ASC
         """, nativeQuery = true)
-    List<LowStockProjection> findLowStockProducts();
+    List<LowStockProjection> findLowStockProducts(@Param("businessId") Long businessId);
 
     @Query(value = """
         SELECT
@@ -145,13 +153,15 @@ public interface AnalyticsRepository extends Repository<Sale, Long> {
             COALESCE(SUM(s.total), 0) AS "revenue",
             COUNT(s.id) AS "salesCount"
         FROM sales s
-        WHERE s.payment_status = 'PAID'
+        WHERE s.business_id = :businessId
+          AND s.payment_status = 'PAID'
           AND s.created_at >= :startInclusive
           AND s.created_at < :endExclusive
         GROUP BY s.payment_method
         ORDER BY SUM(s.total) DESC, s.payment_method ASC
         """, nativeQuery = true)
     List<PaymentSummaryProjection> findPaymentSummary(
+            @Param("businessId") Long businessId,
             @Param("startInclusive") Instant startInclusive,
             @Param("endExclusive") Instant endExclusive
     );
@@ -163,7 +173,8 @@ public interface AnalyticsRepository extends Repository<Sale, Long> {
             SUM(ABS(im.quantity_change)) AS "quantityChanged",
             COUNT(im.id) AS "movementCount"
         FROM inventory_movements im
-        WHERE im.created_at >= :startInclusive
+        WHERE im.business_id = :businessId
+          AND im.created_at >= :startInclusive
           AND im.created_at < :endExclusive
         GROUP BY
             "movementDate",
@@ -171,6 +182,7 @@ public interface AnalyticsRepository extends Repository<Sale, Long> {
         ORDER BY "movementDate" ASC, "movementType" ASC
         """, nativeQuery = true)
     List<StockMovementProjection> findStockMovements(
+            @Param("businessId") Long businessId,
             @Param("startInclusive") Instant startInclusive,
             @Param("endExclusive") Instant endExclusive,
             @Param("timezone") String timezone
