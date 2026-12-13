@@ -20,6 +20,9 @@ public interface EmployeeRepository extends JpaRepository<Employee, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<Employee> findFirstByRoleAndActiveTrue(EmployeeRole role);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Employee> findByIdAndActiveTrue(Long id);
+
     boolean existsByRole(EmployeeRole role);
 
     boolean existsByNameIgnoreCase(String name);
