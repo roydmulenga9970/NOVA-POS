@@ -126,6 +126,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/inventory/**")
                                 .hasAnyRole("ADMIN", "OWNER")
                         .requestMatchers("/api/businesses/**").hasRole("OWNER")
+                        .requestMatchers("/api/employees/**").hasAnyRole("ADMIN", "OWNER")
                         .requestMatchers("/api/**").hasRole("ADMIN")
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2

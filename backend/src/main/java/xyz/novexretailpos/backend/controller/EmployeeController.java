@@ -15,7 +15,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/employees")
-@PreAuthorize("hasRole('ADMIN')")
+@PreAuthorize("hasAnyRole('OWNER', 'ADMIN')")
 public class EmployeeController {
 
     private final EmployeeService employeeService;
@@ -26,37 +26,43 @@ public class EmployeeController {
 
     @PostMapping
     public ResponseEntity<EmployeeResponse> createCashier(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId,
             @Valid @RequestBody CreateEmployeeRequest request
     ) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(employeeService.createCashier(request));
+                .body(employeeService.createCashier(businessId, request));
     }
 
     @GetMapping
-    public ResponseEntity<List<EmployeeResponse>> getAllEmployees() {
-        return ResponseEntity.ok(employeeService.getAllEmployees());
+    public ResponseEntity<List<EmployeeResponse>> getAllEmployees(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId
+    ) {
+        return ResponseEntity.ok(employeeService.getAllEmployees(businessId));
     }
 
     @GetMapping("/{id}")
     public ResponseEntity<EmployeeResponse> getEmployeeById(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId,
             @PathVariable Long id
     ) {
-        return ResponseEntity.ok(employeeService.getEmployeeById(id));
+        return ResponseEntity.ok(employeeService.getEmployeeById(businessId, id));
     }
 
     @PutMapping("/{id}")
     public ResponseEntity<EmployeeResponse> updateCashier(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId,
             @PathVariable Long id,
             @Valid @RequestBody UpdateEmployeeRequest request
     ) {
-        return ResponseEntity.ok(employeeService.updateCashier(id, request));
+        return ResponseEntity.ok(employeeService.updateCashier(businessId, id, request));
     }
 
     @PatchMapping("/{id}/deactivate")
     public ResponseEntity<Void> deactivateCashier(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId,
             @PathVariable Long id
     ) {
-        employeeService.deactivateCashier(id);
+        employeeService.deactivateCashier(businessId, id);
         return ResponseEntity.noContent().build();
     }
 }

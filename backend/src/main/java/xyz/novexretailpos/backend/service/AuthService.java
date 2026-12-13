@@ -144,7 +144,7 @@ public class AuthService {
         JwtTokenService.IssuedToken issued =
                 jwtTokenService.issueEmployeeToken(
                         employee.getId(),
-                        employee.getName(),
+                        membership.getLoginName(),
                         expectedRole.name(),
                         employee.getTokenVersion(),
                         business.getId()
@@ -155,7 +155,7 @@ public class AuthService {
                 "Bearer",
                 issued.expiresIn(),
                 employee.getId(),
-                employee.getName(),
+                membership.getLoginName(),
                 expectedRole.name(),
                 issued.issuedAt(),
                 issued.expiresAt()

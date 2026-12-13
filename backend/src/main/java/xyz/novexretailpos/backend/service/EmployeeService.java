@@ -3,8 +3,11 @@ package xyz.novexretailpos.backend.service;
 import xyz.novexretailpos.backend.dto.CreateEmployeeRequest;
 import xyz.novexretailpos.backend.dto.EmployeeResponse;
 import xyz.novexretailpos.backend.dto.UpdateEmployeeRequest;
+import xyz.novexretailpos.backend.entity.Business;
+import xyz.novexretailpos.backend.entity.BusinessEmployee;
 import xyz.novexretailpos.backend.entity.Employee;
 import xyz.novexretailpos.backend.entity.EmployeeRole;
+import xyz.novexretailpos.backend.repository.BusinessEmployeeRepository;
 import xyz.novexretailpos.backend.repository.EmployeeRepository;
 
 import org.springframework.dao.DataIntegrityViolationException;
@@ -21,110 +24,158 @@ import java.util.List;
 public class EmployeeService {
 
     private final EmployeeRepository employeeRepository;
+    private final BusinessEmployeeRepository businessEmployeeRepository;
+    private final BusinessAccessService businessAccessService;
     private final PasswordEncoder passwordEncoder;
 
     public EmployeeService(
             EmployeeRepository employeeRepository,
+            BusinessEmployeeRepository businessEmployeeRepository,
+            BusinessAccessService businessAccessService,
             PasswordEncoder passwordEncoder
     ) {
         this.employeeRepository = employeeRepository;
+        this.businessEmployeeRepository = businessEmployeeRepository;
+        this.businessAccessService = businessAccessService;
         this.passwordEncoder = passwordEncoder;
     }
 
     @Transactional
-    public EmployeeResponse createCashier(CreateEmployeeRequest request) {
+    public EmployeeResponse createCashier(
+            Long businessId,
+            CreateEmployeeRequest request
+    ) {
+        Business business = businessAccessService.resolveCurrentBusiness(businessId);
         String name = normalizeName(request.name());
         validatePin(request.pin());
 
-        if (employeeRepository.existsByNameIgnoreCase(name)) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "An employee with this name already exists");
+        if (businessEmployeeRepository
+                .existsByBusinessIdAndLoginNameIgnoreCase(business.getId(), name)) {
+            throw conflict("An employee with this login name already exists in this business");
         }
 
-        Employee cashier = new Employee(
+        // V1 still enforces employee-name uniqueness globally.
+        if (employeeRepository.existsByNameIgnoreCase(name)) {
+            throw conflict("This employee name is already in use. V1 currently requires employee names to be globally unique.");
+        }
+
+        Employee employee = new Employee(
                 name,
                 EmployeeRole.CASHIER,
                 passwordEncoder.encode(request.pin())
         );
 
         try {
-            return toResponse(employeeRepository.save(cashier));
+            Employee savedEmployee = employeeRepository.save(employee);
+            BusinessEmployee membership = new BusinessEmployee(
+                    business,
+                    savedEmployee,
+                    name,
+                    EmployeeRole.CASHIER
+            );
+
+            businessEmployeeRepository.save(membership);
+            return toResponse(membership);
         } catch (DataIntegrityViolationException exception) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "An employee with this name already exists");
+            throw conflict("The employee could not be created because a conflicting employee or membership already exists");
         }
     }
 
     @Transactional(readOnly = true)
-    public List<EmployeeResponse> getAllEmployees() {
-        return employeeRepository.findAllByOrderByNameAsc()
+    public List<EmployeeResponse> getAllEmployees(Long businessId) {
+        Business business = businessAccessService.resolveCurrentBusiness(businessId);
+
+        return businessEmployeeRepository
+                .findByBusinessIdOrderByLoginNameAsc(business.getId())
                 .stream()
                 .map(this::toResponse)
                 .toList();
     }
 
     @Transactional(readOnly = true)
-    public EmployeeResponse getEmployeeById(Long id) {
-        return toResponse(getEmployee(id));
+    public EmployeeResponse getEmployeeById(Long businessId, Long employeeId) {
+        Business business = businessAccessService.resolveCurrentBusiness(businessId);
+        return toResponse(getCashierMembership(business.getId(), employeeId));
     }
 
     @Transactional
     public EmployeeResponse updateCashier(
-            Long id,
+            Long businessId,
+            Long employeeId,
             UpdateEmployeeRequest request
     ) {
-        Employee cashier = getEmployee(id);
-        ensureCashier(cashier);
+        Business business = businessAccessService.resolveCurrentBusiness(businessId);
+        BusinessEmployee membership = getCashierMembership(business.getId(), employeeId);
 
         String name = normalizeName(request.name());
 
-        if (employeeRepository.existsByNameIgnoreCaseAndIdNot(name, id)) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "An employee with this name already exists");
+        if (!membership.getLoginName().equalsIgnoreCase(name)
+                && businessEmployeeRepository
+                .existsByBusinessIdAndLoginNameIgnoreCase(business.getId(), name)) {
+            throw conflict("An employee with this login name already exists in this business");
         }
 
-        cashier.setName(name);
-        cashier.incrementTokenVersion();
+        // The employee identity and PIN are shared across all business memberships.
+        // The login name is specific to this business.
+        membership.setLoginName(name);
 
         if (request.pin() != null && !request.pin().isBlank()) {
             validatePin(request.pin());
-            cashier.setPinHash(passwordEncoder.encode(request.pin()));
+
+            Employee employee = membership.getEmployee();
+            employee.setPinHash(passwordEncoder.encode(request.pin()));
+            employee.incrementTokenVersion();
+            employeeRepository.save(employee);
         }
 
         try {
-            return toResponse(employeeRepository.save(cashier));
+            return toResponse(businessEmployeeRepository.save(membership));
         } catch (DataIntegrityViolationException exception) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "An employee with this name already exists");
+            throw conflict("An employee with this login name already exists in this business");
         }
     }
 
     @Transactional
-    public void deactivateCashier(Long id) {
-        Employee cashier = getEmployee(id);
-        ensureCashier(cashier);
+    public void deactivateCashier(Long businessId, Long employeeId) {
+        Business business = businessAccessService.resolveCurrentBusiness(businessId);
+        BusinessEmployee membership = getCashierMembership(business.getId(), employeeId);
 
-        if (!cashier.isActive()) {
+        if (!membership.isActive()) {
             return;
         }
 
-        cashier.setActive(false);
-        cashier.incrementTokenVersion();
-        employeeRepository.save(cashier);
+        // Do not deactivate the shared Employee identity. Other businesses may use it.
+        membership.setActive(false);
+        businessEmployeeRepository.save(membership);
     }
 
-    private Employee getEmployee(Long id) {
-        return employeeRepository.findById(id)
+    private BusinessEmployee getCashierMembership(Long businessId, Long employeeId) {
+        BusinessEmployee membership = businessEmployeeRepository
+                .findByBusinessIdAndEmployeeId(businessId, employeeId)
                 .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND, "Employee not found with ID: " + id));
-    }
+                        HttpStatus.NOT_FOUND, "Employee not found in this business"));
 
-    private void ensureCashier(Employee employee) {
-        if (employee.getRole() != EmployeeRole.CASHIER) {
+        if (membership.getRole() != EmployeeRole.CASHIER
+                || membership.getEmployee().getRole() != EmployeeRole.CASHIER) {
             throw new ResponseStatusException(
                     HttpStatus.FORBIDDEN,
                     "The Admin account cannot be managed through cashier operations");
         }
+
+        return membership;
+    }
+
+    private EmployeeResponse toResponse(BusinessEmployee membership) {
+        Employee employee = membership.getEmployee();
+
+        return new EmployeeResponse(
+                employee.getId(),
+                membership.getLoginName(),
+                membership.getRole().name(),
+                membership.isActive(),
+                membership.getCreatedAt(),
+                employee.getUpdatedAt()
+        );
     }
 
     private String normalizeName(String name) {
@@ -155,14 +206,7 @@ public class EmployeeService {
         }
     }
 
-    private EmployeeResponse toResponse(Employee employee) {
-        return new EmployeeResponse(
-                employee.getId(),
-                employee.getName(),
-                employee.getRole().name(),
-                employee.isActive(),
-                employee.getCreatedAt(),
-                employee.getUpdatedAt()
-        );
+    private ResponseStatusException conflict(String message) {
+        return new ResponseStatusException(HttpStatus.CONFLICT, message);
     }
 }
