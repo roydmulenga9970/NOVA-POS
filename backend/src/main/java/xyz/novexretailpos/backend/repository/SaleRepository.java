@@ -16,12 +16,15 @@ import java.util.Optional;
 public interface SaleRepository extends JpaRepository<Sale, Long> {
 
     @EntityGraph(attributePaths = "items")
-    List<Sale> findAllByOrderByCreatedAtDescIdDesc();
+    List<Sale> findByBusinessIdOrderByCreatedAtDescIdDesc(Long businessId);
 
     @EntityGraph(attributePaths = "items")
-    Optional<Sale> findWithItemsById(Long id);
+    Optional<Sale> findWithItemsByIdAndBusinessId(Long id, Long businessId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("SELECT s FROM Sale s WHERE s.id = :id")
-    Optional<Sale> findByIdForUpdate(@Param("id") Long id);
+    @Query("SELECT s FROM Sale s WHERE s.id = :id AND s.business.id = :businessId")
+    Optional<Sale> findByIdForUpdateAndBusinessId(
+            @Param("id") Long id,
+            @Param("businessId") Long businessId
+    );
 }

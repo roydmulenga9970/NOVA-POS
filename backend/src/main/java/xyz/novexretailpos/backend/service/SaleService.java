@@ -4,6 +4,7 @@ import xyz.novexretailpos.backend.dto.SaleItemRequest;
 import xyz.novexretailpos.backend.dto.SaleItemResponse;
 import xyz.novexretailpos.backend.dto.SaleRequest;
 import xyz.novexretailpos.backend.dto.SaleResponse;
+import xyz.novexretailpos.backend.entity.Business;
 import xyz.novexretailpos.backend.entity.InventoryMovement;
 import xyz.novexretailpos.backend.entity.MovementType;
 import xyz.novexretailpos.backend.entity.PaymentStatus;
@@ -46,7 +47,7 @@ public class SaleService {
     }
 
     @Transactional
-    public SaleResponse createSale(SaleRequest request) {
+    public SaleResponse createSale(Business business, SaleRequest request) {
         if (request == null || request.getItems() == null
                 || request.getItems().isEmpty()) {
             throw new ResponseStatusException(
@@ -80,10 +81,13 @@ public class SaleService {
         }
 
         // Lock products in ascending ID order to reduce deadlock risk.
+        // Business-scoped lock: a product in another business looks identical
+        // to a nonexistent product here — 404 without information leak.
         Map<Long, Product> lockedProducts = new LinkedHashMap<>();
 
         for (Long productId : sortedProductIds) {
-            Product product = productRepository.findByIdForUpdate(productId)
+            Product product = productRepository
+                    .findByIdForUpdateAndBusinessId(productId, business.getId())
                     .orElseThrow(() -> new ResponseStatusException(
                             HttpStatus.NOT_FOUND,
                             "Product not found with ID: " + productId
@@ -119,14 +123,16 @@ public class SaleService {
 
             subtotal = subtotal.add(lineTotal);
 
-            saleItems.add(new SaleItem(
+            SaleItem saleItem = new SaleItem(
                     product,
                     product.getName(),
                     product.getBarcode(),
                     item.getQuantity(),
                     unitPrice,
                     lineTotal
-            ));
+            );
+            saleItem.setBusiness(business);
+            saleItems.add(saleItem);
         }
 
         if (subtotal.precision() > 19) {
@@ -137,9 +143,9 @@ public class SaleService {
         }
 
         // Persist the sale first to obtain its database ID.
-        Sale sale = saleRepository.saveAndFlush(
-                new Sale(subtotal, subtotal)
-        );
+        Sale sale = new Sale(subtotal, subtotal);
+        sale.setBusiness(business);
+        sale = saleRepository.saveAndFlush(sale);
 
         // Attach sale items to the sale.
         for (SaleItem item : saleItems) {
@@ -158,22 +164,25 @@ public class SaleService {
             product.setQuantity(after);
             productRepository.save(product);
 
-            movementRepository.save(new InventoryMovement(
+            InventoryMovement movement = new InventoryMovement(
                     product,
                     MovementType.STOCK_OUT,
                     -item.getQuantity(),
                     before,
                     after,
                     "Sale #" + sale.getId()
-            ));
+            );
+            movement.setBusiness(business);
+            movementRepository.save(movement);
         }
 
         return toSaleResponse(sale);
     }
 
     @Transactional
-    public SaleResponse voidSale(Long saleId) {
-        Sale sale = saleRepository.findByIdForUpdate(saleId)
+    public SaleResponse voidSale(Business business, Long saleId) {
+        Sale sale = saleRepository
+                .findByIdForUpdateAndBusinessId(saleId, business.getId())
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND,
                         "Sale not found with ID: " + saleId
@@ -204,7 +213,8 @@ public class SaleService {
 
         Map<Long, Product> lockedProducts = new LinkedHashMap<>();
         for (Long productId : productIds) {
-            Product product = productRepository.findByIdForUpdate(productId)
+            Product product = productRepository
+                    .findByIdForUpdateAndBusinessId(productId, business.getId())
                     .orElseThrow(() -> new ResponseStatusException(
                             HttpStatus.NOT_FOUND,
                             "Product not found with ID: " + productId
@@ -231,14 +241,16 @@ public class SaleService {
             product.setQuantity(after);
             productRepository.save(product);
 
-            movementRepository.save(new InventoryMovement(
+            InventoryMovement movement = new InventoryMovement(
                     product,
                     MovementType.STOCK_IN,
                     item.getQuantity(),
                     before,
                     after,
                     "Void of Sale #" + saleId
-            ));
+            );
+            movement.setBusiness(business);
+            movementRepository.save(movement);
         }
 
         sale.markVoided();
@@ -248,16 +260,18 @@ public class SaleService {
     }
 
     @Transactional(readOnly = true)
-    public List<SaleResponse> getAllSales() {
-        return saleRepository.findAllByOrderByCreatedAtDescIdDesc()
+    public List<SaleResponse> getAllSales(Business business) {
+        return saleRepository
+                .findByBusinessIdOrderByCreatedAtDescIdDesc(business.getId())
                 .stream()
                 .map(this::toSaleResponse)
                 .toList();
     }
 
     @Transactional(readOnly = true)
-    public SaleResponse getSaleById(Long saleId) {
-        Sale sale = saleRepository.findWithItemsById(saleId)
+    public SaleResponse getSaleById(Business business, Long saleId) {
+        Sale sale = saleRepository
+                .findWithItemsByIdAndBusinessId(saleId, business.getId())
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND,
                         "Sale not found with ID: " + saleId

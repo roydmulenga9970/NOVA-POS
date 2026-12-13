@@ -3,6 +3,8 @@ package xyz.novexretailpos.backend.controller;
 import jakarta.validation.Valid;
 import xyz.novexretailpos.backend.dto.SaleRequest;
 import xyz.novexretailpos.backend.dto.SaleResponse;
+import xyz.novexretailpos.backend.entity.Business;
+import xyz.novexretailpos.backend.service.BusinessAccessService;
 import xyz.novexretailpos.backend.service.SaleService;
 
 import org.springframework.http.HttpStatus;
@@ -16,30 +18,46 @@ import java.util.List;
 public class SaleController {
 
     private final SaleService saleService;
+    private final BusinessAccessService businessAccessService;
 
-    public SaleController(SaleService saleService) {
+    public SaleController(
+            SaleService saleService,
+            BusinessAccessService businessAccessService
+    ) {
         this.saleService = saleService;
+        this.businessAccessService = businessAccessService;
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public SaleResponse createSale(@Valid @RequestBody SaleRequest request) {
-        return saleService.createSale(request);
+    public SaleResponse createSale(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessIdHeader,
+            @Valid @RequestBody SaleRequest request) {
+        Business business = businessAccessService.resolveCurrentBusiness(businessIdHeader);
+        return saleService.createSale(business, request);
     }
 
     @PostMapping("/{id}/void")
-    @PreAuthorize("hasRole('ADMIN')")
-    public SaleResponse voidSale(@PathVariable Long id) {
-        return saleService.voidSale(id);
+    @PreAuthorize("hasAnyRole('ADMIN', 'OWNER')")
+    public SaleResponse voidSale(
+            @PathVariable Long id,
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessIdHeader) {
+        Business business = businessAccessService.resolveCurrentBusiness(businessIdHeader);
+        return saleService.voidSale(business, id);
     }
 
     @GetMapping
-    public List<SaleResponse> getAllSales() {
-        return saleService.getAllSales();
+    public List<SaleResponse> getAllSales(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessIdHeader) {
+        Business business = businessAccessService.resolveCurrentBusiness(businessIdHeader);
+        return saleService.getAllSales(business);
     }
 
     @GetMapping("/{id}")
-    public SaleResponse getSaleById(@PathVariable Long id) {
-        return saleService.getSaleById(id);
+    public SaleResponse getSaleById(
+            @PathVariable Long id,
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessIdHeader) {
+        Business business = businessAccessService.resolveCurrentBusiness(businessIdHeader);
+        return saleService.getSaleById(business, id);
     }
 }
