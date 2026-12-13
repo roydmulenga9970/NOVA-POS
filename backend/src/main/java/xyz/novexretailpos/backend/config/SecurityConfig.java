@@ -154,7 +154,8 @@ public class SecurityConfig {
                         .requestMatchers(
                                 "/actuator/health",
                                 "/api/auth/admin-login",
-                                "/api/auth/cashier-login"
+                                "/api/auth/cashier-login",
+                                "/api/auth/owner-activation"
                         ).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/products/**")
                                 .hasAnyRole("ADMIN", "CASHIER")
