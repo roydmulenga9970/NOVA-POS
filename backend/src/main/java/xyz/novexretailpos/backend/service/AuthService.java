@@ -3,25 +3,24 @@ package xyz.novexretailpos.backend.service;
 import xyz.novexretailpos.backend.dto.AdminLoginRequest;
 import xyz.novexretailpos.backend.dto.AuthResponse;
 import xyz.novexretailpos.backend.dto.CashierLoginRequest;
+import xyz.novexretailpos.backend.entity.Business;
+import xyz.novexretailpos.backend.entity.BusinessEmployee;
 import xyz.novexretailpos.backend.entity.Employee;
 import xyz.novexretailpos.backend.entity.EmployeeRole;
+import xyz.novexretailpos.backend.repository.BusinessEmployeeRepository;
+import xyz.novexretailpos.backend.repository.BusinessRepository;
 import xyz.novexretailpos.backend.repository.EmployeeRepository;
+import xyz.novexretailpos.backend.security.JwtTokenService;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
-import org.springframework.security.oauth2.jwt.JwtClaimsSet;
-import org.springframework.security.oauth2.jwt.JwtEncoder;
-import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
-import org.springframework.security.oauth2.jwt.JwsHeader;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.List;
+import java.util.Optional;
 
 @Service
 public class AuthService {
@@ -29,43 +28,93 @@ public class AuthService {
     private static final int MAX_FAILED_ATTEMPTS = 5;
     private static final long LOCKOUT_MINUTES = 15;
 
+    private final BusinessRepository businessRepository;
+    private final BusinessEmployeeRepository businessEmployeeRepository;
     private final EmployeeRepository employeeRepository;
     private final PasswordEncoder passwordEncoder;
-    private final JwtEncoder jwtEncoder;
-    private final long expirationMs;
+    private final JwtTokenService jwtTokenService;
 
     public AuthService(
+            BusinessRepository businessRepository,
+            BusinessEmployeeRepository businessEmployeeRepository,
             EmployeeRepository employeeRepository,
             PasswordEncoder passwordEncoder,
-            JwtEncoder jwtEncoder,
-            @Value("${app.jwt.expiration-ms}") long expirationMs
+            JwtTokenService jwtTokenService
     ) {
+        this.businessRepository = businessRepository;
+        this.businessEmployeeRepository = businessEmployeeRepository;
         this.employeeRepository = employeeRepository;
         this.passwordEncoder = passwordEncoder;
-        this.jwtEncoder = jwtEncoder;
-        this.expirationMs = expirationMs;
+        this.jwtTokenService = jwtTokenService;
     }
 
     @Transactional(noRollbackFor = ResponseStatusException.class)
     public AuthResponse adminLogin(AdminLoginRequest request) {
-        Employee admin = employeeRepository
-                .findFirstByRoleAndActiveTrue(EmployeeRole.ADMIN)
+        Business business = requireActiveBusiness(request.businessId());
+
+        BusinessEmployee membership = businessEmployeeRepository
+                .findFirstByBusinessIdAndRoleAndActiveTrue(
+                        business.getId(),
+                        EmployeeRole.ADMIN
+                )
                 .orElseThrow(this::invalidCredentials);
 
-        return authenticate(admin, request.pin());
+        return authenticate(
+                business,
+                membership,
+                EmployeeRole.ADMIN,
+                request.pin()
+        );
     }
 
     @Transactional(noRollbackFor = ResponseStatusException.class)
     public AuthResponse cashierLogin(CashierLoginRequest request) {
-        Employee cashier = employeeRepository
-                .findByNameIgnoreCaseAndActiveTrue(request.name().trim())
-                .filter(employee -> employee.getRole() == EmployeeRole.CASHIER)
+        Business business = requireActiveBusiness(request.businessId());
+
+        BusinessEmployee membership = businessEmployeeRepository
+                .findByBusinessIdAndLoginNameIgnoreCaseAndActiveTrue(
+                        business.getId(),
+                        request.name().trim()
+                )
+                .filter(item -> item.getRole() == EmployeeRole.CASHIER)
                 .orElseThrow(this::invalidCredentials);
 
-        return authenticate(cashier, request.pin());
+        return authenticate(
+                business,
+                membership,
+                EmployeeRole.CASHIER,
+                request.pin()
+        );
     }
 
-    private AuthResponse authenticate(Employee employee, String pin) {
+    private Business requireActiveBusiness(Long businessId) {
+        Business business = businessRepository.findById(businessId)
+                .filter(Business::isActive)
+                .orElseThrow(this::invalidCredentials);
+
+        if (business.getOwner() == null || !business.getOwner().isActive()) {
+            throw invalidCredentials();
+        }
+
+        return business;
+    }
+
+    private AuthResponse authenticate(
+            Business business,
+            BusinessEmployee membership,
+            EmployeeRole expectedRole,
+            String pin
+    ) {
+        Employee employee = employeeRepository
+                .findById(membership.getEmployee().getId())
+                .filter(Employee::isActive)
+                .filter(item -> item.getRole() == expectedRole)
+                .orElseThrow(this::invalidCredentials);
+
+        if (!membership.isActive() || membership.getRole() != expectedRole) {
+            throw invalidCredentials();
+        }
+
         Instant now = Instant.now();
 
         if (employee.getLockedUntil() != null) {
@@ -82,7 +131,9 @@ public class AuthService {
             employee.incrementFailedLoginAttempts();
 
             if (employee.getFailedLoginAttempts() >= MAX_FAILED_ATTEMPTS) {
-                employee.setLockedUntil(now.plusSeconds(LOCKOUT_MINUTES * 60));
+                employee.setLockedUntil(
+                        now.plusSeconds(LOCKOUT_MINUTES * 60)
+                );
             }
 
             throw invalidCredentials();
@@ -90,41 +141,31 @@ public class AuthService {
 
         employee.resetFailedLoginAttempts();
 
-        Instant issuedAt = Instant.now();
-        Instant expiresAt = issuedAt.plusMillis(expirationMs);
-
-        JwtClaimsSet claims = JwtClaimsSet.builder()
-                .issuer("novexretailpos-backend")
-                .subject(employee.getId().toString())
-                .issuedAt(issuedAt)
-                .expiresAt(expiresAt)
-                .claim("name", employee.getName())
-                .claim("roles", List.of(employee.getRole().name()))
-                .claim("tokenVersion", employee.getTokenVersion())
-                .build();
-
-        JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
-
-        String token = jwtEncoder.encode(
-                JwtEncoderParameters.from(header, claims)
-        ).getTokenValue();
+        JwtTokenService.IssuedToken issued =
+                jwtTokenService.issueEmployeeToken(
+                        employee.getId(),
+                        employee.getName(),
+                        expectedRole.name(),
+                        employee.getTokenVersion(),
+                        business.getId()
+                );
 
         return new AuthResponse(
-                token,
+                issued.accessToken(),
                 "Bearer",
-                expirationMs / 1000,
+                issued.expiresIn(),
                 employee.getId(),
                 employee.getName(),
-                employee.getRole().name(),
-                issuedAt,
-                expiresAt
+                expectedRole.name(),
+                issued.issuedAt(),
+                issued.expiresAt()
         );
     }
 
     private ResponseStatusException invalidCredentials() {
         return new ResponseStatusException(
                 HttpStatus.UNAUTHORIZED,
-                "Invalid name or PIN"
+                "Invalid business, name or PIN"
         );
     }
 }
