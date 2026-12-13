@@ -20,4 +20,9 @@ public record OwnerActivationRequest(
                 message = "Password must contain between 12 and 72 characters")
         String password
 ) {
+    public OwnerActivationRequest {
+        if (email != null) {
+            email = email.trim();
+        }
+    }
 }
