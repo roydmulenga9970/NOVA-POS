@@ -5,10 +5,12 @@ package com.example.pos.network.dto
 // ============================================================
 
 data class AdminLoginRequestDto(
+    val businessId: Long,
     val pin: String
 )
 
 data class CashierLoginRequestDto(
+    val businessId: Long,
     val name: String,
     val pin: String
 )

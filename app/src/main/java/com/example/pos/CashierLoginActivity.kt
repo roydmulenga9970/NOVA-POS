@@ -222,7 +222,11 @@ class CashierLoginActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val response = ApiClient.service().cashierLogin(
-                    CashierLoginRequestDto(name = name, pin = pin)
+                    CashierLoginRequestDto(
+                        businessId = FeatureFlags.DEFAULT_BUSINESS_ID,
+                        name = name,
+                        pin = pin
+                    )
                 )
                 TokenStore.save(
                     this@CashierLoginActivity,

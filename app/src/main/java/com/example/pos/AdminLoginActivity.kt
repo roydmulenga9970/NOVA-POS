@@ -202,7 +202,12 @@ class AdminLoginActivity : ComponentActivity() {
         pinEditText?.isEnabled = false
         lifecycleScope.launch {
             try {
-                val response = ApiClient.service().adminLogin(AdminLoginRequestDto(pin = password))
+                val response = ApiClient.service().adminLogin(
+                    AdminLoginRequestDto(
+                        businessId = FeatureFlags.DEFAULT_BUSINESS_ID,
+                        pin = password
+                    )
+                )
                 TokenStore.save(
                     this@AdminLoginActivity,
                     TokenStore.Identity(
