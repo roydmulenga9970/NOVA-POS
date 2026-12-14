@@ -141,9 +141,7 @@ public class ProductService {
                         && "ux_products_barcode".equals(violation.getConstraintName())) {
                     throw new ResponseStatusException(
                             HttpStatus.CONFLICT,
-                            "Barcode already exists. Note: today the database enforces "
-                                    + "barcode uniqueness globally; two businesses cannot share "
-                                    + "a barcode until the V2 migration swaps the index.");
+                            "Barcode already exists in this business.");
                 }
 
                 cause = cause.getCause();
@@ -157,9 +155,9 @@ public class ProductService {
         for (int attempt = 0; attempt < 20; attempt++) {
             String barcode = generateBarcodeCandidate();
 
-            // Global check on purpose: DB index is still globally unique until V2.
-            // Using a business-scoped check here would risk generating a barcode
-            // that passes service-layer validation but fails the DB unique index.
+            // Global check on purpose: harmless over-restriction that avoids
+            // cross-business barcode collisions even though the DB constraint
+            // is now business-scoped (V2).
             if (!productRepository.existsByBarcode(barcode)) {
                 return barcode;
             }
