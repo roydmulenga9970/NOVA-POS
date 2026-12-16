@@ -7,6 +7,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import xyz.novexretailpos.backend.dto.SaleItemRequest;
@@ -24,6 +25,7 @@ import xyz.novexretailpos.backend.repository.SaleRepository;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -41,13 +43,14 @@ class SaleServiceIsolationTests {
     @Mock private SaleRepository saleRepository;
     @Mock private ProductRepository productRepository;
     @Mock private InventoryMovementRepository movementRepository;
+    @Mock private JdbcTemplate jdbcTemplate;
     @Mock private Business business;
 
     private SaleService saleService;
 
     @BeforeEach
     void setUp() {
-        saleService = new SaleService(saleRepository, productRepository, movementRepository);
+        saleService = new SaleService(saleRepository, productRepository, movementRepository, jdbcTemplate);
     }
 
     private SaleRequest singleItemRequest(Long productId, int quantity) {
@@ -90,7 +93,7 @@ class SaleServiceIsolationTests {
         when(productRepository.save(any(Product.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
-        saleService.createSale(business, singleItemRequest(1L, 2));
+        saleService.createSale(business, UUID.randomUUID(), singleItemRequest(1L, 2));
 
         ArgumentCaptor<Sale> saleCaptor = ArgumentCaptor.forClass(Sale.class);
         verify(saleRepository).saveAndFlush(saleCaptor.capture());
@@ -114,7 +117,7 @@ class SaleServiceIsolationTests {
         when(productRepository.save(any(Product.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
-        saleService.createSale(business, singleItemRequest(1L, 2));
+        saleService.createSale(business, UUID.randomUUID(), singleItemRequest(1L, 2));
 
         ArgumentCaptor<Sale> saveCaptor = ArgumentCaptor.forClass(Sale.class);
         verify(saleRepository).save(saveCaptor.capture());
@@ -138,7 +141,7 @@ class SaleServiceIsolationTests {
         when(productRepository.save(any(Product.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
-        saleService.createSale(business, singleItemRequest(1L, 2));
+        saleService.createSale(business, UUID.randomUUID(), singleItemRequest(1L, 2));
 
         verify(productRepository).findByIdForUpdateAndBusinessId(1L, 10L);
     }
@@ -151,7 +154,7 @@ class SaleServiceIsolationTests {
 
         ResponseStatusException ex = assertThrows(
                 ResponseStatusException.class,
-                () -> saleService.createSale(business, singleItemRequest(1L, 2))
+                () -> saleService.createSale(business, UUID.randomUUID(), singleItemRequest(1L, 2))
         );
         assertEquals(404, ex.getStatusCode().value());
         verify(saleRepository, never()).saveAndFlush(any(Sale.class));

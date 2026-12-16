@@ -13,6 +13,12 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -237,10 +243,10 @@ class CrossBusinessIsolationIntegrationTests {
     }
 
     // ---------------------------------------------------------------
-    // Test 12: positive control — cashierA creates a sale (201)
+    // Test 12: legacy client creates a sale without an idempotency key.
     // ---------------------------------------------------------------
     @Test
-    void cashierA_createSale_201() throws Exception {
+    void legacyClient_withoutIdempotencyKey_createsSale_201() throws Exception {
         String token = loginCashier(businessAId, CASHIER_A_NAME, CASHIER_PIN);
 
         mockMvc.perform(post("/api/sales")
@@ -253,7 +259,157 @@ class CrossBusinessIsolationIntegrationTests {
     }
 
     // ---------------------------------------------------------------
-    // Test 13: cashierA tries to void a sale → 403
+
+    // ---------------------------------------------------------------
+    // D1 Test: retrying the same key and payload creates only one sale.
+    // ---------------------------------------------------------------
+    @Test
+    void cashierA_retrySameIdempotencyKey_returnsOriginalSaleAndDeductsStockOnce() throws Exception {
+        String token = loginCashier(businessAId, CASHIER_A_NAME, CASHIER_PIN);
+        String key = java.util.UUID.randomUUID().toString();
+        String payload = """
+                {"items": [{"productId": %d, "quantity": 2}]}
+                """.formatted(productAId);
+
+        MvcResult first = mockMvc.perform(post("/api/sales")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload)
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", key))
+                .andExpect(status().isCreated())
+                .andReturn();
+
+        long firstSaleId = ((Number) JsonPath.read(first.getResponse().getContentAsString(), "$.id")).longValue();
+
+        MvcResult retry = mockMvc.perform(post("/api/sales")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload)
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", key))
+                .andExpect(status().isCreated())
+                .andReturn();
+
+        long retrySaleId = ((Number) JsonPath.read(retry.getResponse().getContentAsString(), "$.id")).longValue();
+
+        org.junit.jupiter.api.Assertions.assertEquals(firstSaleId, retrySaleId);
+        org.junit.jupiter.api.Assertions.assertEquals(8, jdbc.queryForObject(
+                "SELECT quantity FROM products WHERE id = ?", Integer.class, productAId));
+        org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sales WHERE business_id = ? AND idempotency_key = CAST(? AS UUID)",
+                Integer.class, businessAId, key));
+        org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM inventory_movements WHERE business_id = ? AND product_id = ? AND movement_type = 'STOCK_OUT' AND reason = ?",
+                Integer.class, businessAId, productAId, "Sale #" + firstSaleId));
+    }
+
+    // ---------------------------------------------------------------
+    // D1 Test: simultaneous requests with the same key create one sale.
+    // ---------------------------------------------------------------
+    @Test
+    void cashierA_concurrentSameIdempotencyKey_createsSingleSaleAndDeductsStockOnce()
+            throws Exception {
+        String token = loginCashier(businessAId, CASHIER_A_NAME, CASHIER_PIN);
+        String key = java.util.UUID.randomUUID().toString();
+        String payload = """
+                {"items": [{"productId": %d, "quantity": 2}]}
+                """.formatted(productAId);
+
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        try {
+            java.util.concurrent.Callable<MvcResult> request = () -> {
+                ready.countDown();
+                if (!start.await(10, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException("Timed out waiting to start concurrent requests.");
+                }
+
+                return mockMvc.perform(post("/api/sales")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(payload)
+                                .header("Authorization", "Bearer " + token)
+                                .header("Idempotency-Key", key))
+                        .andReturn();
+            };
+
+            Future<MvcResult> firstFuture = executor.submit(request);
+            Future<MvcResult> secondFuture = executor.submit(request);
+
+            org.junit.jupiter.api.Assertions.assertTrue(
+                    ready.await(10, TimeUnit.SECONDS),
+                    "Both requests should be ready before starting."
+            );
+
+            start.countDown();
+
+            MvcResult first = firstFuture.get(30, TimeUnit.SECONDS);
+            MvcResult second = secondFuture.get(30, TimeUnit.SECONDS);
+
+            org.junit.jupiter.api.Assertions.assertEquals(
+                    201, first.getResponse().getStatus());
+            org.junit.jupiter.api.Assertions.assertEquals(
+                    201, second.getResponse().getStatus());
+
+            long firstSaleId = ((Number) JsonPath.read(
+                    first.getResponse().getContentAsString(), "$.id")).longValue();
+            long secondSaleId = ((Number) JsonPath.read(
+                    second.getResponse().getContentAsString(), "$.id")).longValue();
+
+            org.junit.jupiter.api.Assertions.assertEquals(firstSaleId, secondSaleId);
+            org.junit.jupiter.api.Assertions.assertEquals(8, jdbc.queryForObject(
+                    "SELECT quantity FROM products WHERE id = ?",
+                    Integer.class, productAId));
+            org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM sales WHERE business_id = ? AND idempotency_key = CAST(? AS UUID)",
+                    Integer.class, businessAId, key));
+            org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM inventory_movements WHERE business_id = ? AND product_id = ? AND movement_type = 'STOCK_OUT' AND reason = ?",
+                    Integer.class, businessAId, productAId, "Sale #" + firstSaleId));
+        } finally {
+            start.countDown();
+            executor.shutdownNow();
+            executor.awaitTermination(10, TimeUnit.SECONDS);
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // D1 Test: same key with a different payload returns HTTP 409.
+    // ---------------------------------------------------------------
+    @Test
+    void cashierA_reuseIdempotencyKeyWithDifferentPayload_returns409WithoutChangingStock() throws Exception {
+        String token = loginCashier(businessAId, CASHIER_A_NAME, CASHIER_PIN);
+        String key = java.util.UUID.randomUUID().toString();
+
+        mockMvc.perform(post("/api/sales")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"items": [{"productId": %d, "quantity": 1}]}
+                                """.formatted(productAId))
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", key))
+                .andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/sales")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"items": [{"productId": %d, "quantity": 2}]}
+                                """.formatted(productAId))
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", key))
+                .andExpect(status().isConflict());
+
+        org.junit.jupiter.api.Assertions.assertEquals(9, jdbc.queryForObject(
+                "SELECT quantity FROM products WHERE id = ?", Integer.class, productAId));
+        org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sales WHERE business_id = ? AND idempotency_key = CAST(? AS UUID)",
+                Integer.class, businessAId, key));
+        org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM inventory_movements WHERE business_id = ? AND product_id = ? AND movement_type = 'STOCK_OUT'",
+                Integer.class, businessAId, productAId));
+    }
+
+        // Test 13: cashierA tries to void a sale → 403
     // ---------------------------------------------------------------
     @Test
     void cashierA_voidSale_403() throws Exception {

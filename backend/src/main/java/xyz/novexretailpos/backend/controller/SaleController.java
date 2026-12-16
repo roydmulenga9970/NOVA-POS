@@ -12,6 +12,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/sales")
@@ -32,9 +33,10 @@ public class SaleController {
     @ResponseStatus(HttpStatus.CREATED)
     public SaleResponse createSale(
             @RequestHeader(value = "X-Business-Id", required = false) Long businessIdHeader,
+            @RequestHeader(value = "Idempotency-Key", required = false) UUID idempotencyKey,
             @Valid @RequestBody SaleRequest request) {
         Business business = businessAccessService.resolveCurrentBusiness(businessIdHeader);
-        return saleService.createSale(business, request);
+        return saleService.createSale(business, idempotencyKey, request);
     }
 
     @PostMapping("/{id}/void")
