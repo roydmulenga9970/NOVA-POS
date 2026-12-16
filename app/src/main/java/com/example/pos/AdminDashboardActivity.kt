@@ -52,6 +52,8 @@ class AdminDashboardActivity : ComponentActivity() {
     private var isSidebarOpen = false
     private var isCashierMode = false
     private var staffName = "Admin"
+    private var pendingSyncCount = 0
+    private var failedAuthCount = 0
 
     private lateinit var mainRootLayout: ConstraintLayout
     private var isRestockAlertIgnored = false
@@ -70,6 +72,14 @@ class AdminDashboardActivity : ComponentActivity() {
         override fun run() {
             updateTime()
             timeHandler.postDelayed(this, 1000)
+        }
+    }
+
+    private val syncStatusHandler = Handler(Looper.getMainLooper())
+    private val syncStatusRunnable = object : Runnable {
+        override fun run() {
+            refreshSyncStatus()
+            syncStatusHandler.postDelayed(this, 5000)
         }
     }
 
@@ -1056,13 +1066,56 @@ class AdminDashboardActivity : ComponentActivity() {
     private fun updateTime() {
         val currentTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         val role = if (isCashierMode) "Cashier" else "Manager"
-        managerInfo.text = "$staffName ($role)  $currentTime"
+        val suffix = syncStatusSuffix()
+        managerInfo.text = "$staffName ($role)  $currentTime$suffix"
+        managerInfo.setTextColor(
+            when {
+                failedAuthCount > 0 -> Color.parseColor("#FF5252")
+                pendingSyncCount > 0 -> Color.parseColor("#FBBF24")
+                else -> Color.WHITE
+            }
+        )
+    }
+
+    private fun syncStatusSuffix(): String {
+        return when {
+            failedAuthCount > 0 && pendingSyncCount > 0 -> "  • ${pendingSyncCount} queued, ${failedAuthCount} re-login"
+            failedAuthCount > 0 -> "  • ${failedAuthCount} need re-login"
+            pendingSyncCount > 0 -> "  • ${pendingSyncCount} queued"
+            else -> ""
+        }
+    }
+
+    private fun refreshSyncStatus() {
+        if (!FeatureFlags.SERVER_MODE) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val db = AppDatabase.getDatabase(this@AdminDashboardActivity)
+            val pending = db.pendingSaleDao().countPending()
+            val failed = db.pendingSaleDao().countFailedAuth()
+            withContext(Dispatchers.Main) {
+                pendingSyncCount = pending
+                failedAuthCount = failed
+                updateTime()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshSyncStatus()
+        syncStatusHandler.post(syncStatusRunnable)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        syncStatusHandler.removeCallbacks(syncStatusRunnable)
     }
 
     override fun onDestroy() { 
         super.onDestroy()
         timeHandler.removeCallbacks(timeRunnable) 
         alertHandler.removeCallbacks(alertRunnable)
+        syncStatusHandler.removeCallbacks(syncStatusRunnable)
     }
 
     private fun createExpandableSidebarItem(label: String, subItems: List<String>, parent: LinearLayout) {

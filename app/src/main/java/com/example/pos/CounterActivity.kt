@@ -64,6 +64,7 @@ class CounterActivity : ComponentActivity() {
     private lateinit var totalText: TextView
     private lateinit var moneyReceivedInput: EditText
     private lateinit var changeText: TextView
+    private var pendingBadge: TextView? = null
 
     private val cart = mutableMapOf<Int, CartItem>()
     private var allProducts = listOf<Product>()
@@ -193,6 +194,19 @@ class CounterActivity : ComponentActivity() {
         productsScroll.addView(productsGrid)
 
         topSection.addView(searchBarLayout)
+        pendingBadge = TextView(this).apply {
+            id = View.generateViewId()
+            textSize = resources.getDimension(com.intuit.ssp.R.dimen._10ssp)
+            setTextColor(Color.parseColor("#FBBF24"))
+            setPadding(
+                resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._8sdp),
+                resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._2sdp),
+                resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._8sdp),
+                resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._2sdp)
+            )
+            visibility = View.GONE
+        }
+        topSection.addView(pendingBadge)
         topSection.addView(productsScroll)
 
         val topSectionSet = ConstraintSet()
@@ -201,7 +215,10 @@ class CounterActivity : ComponentActivity() {
         topSectionSet.connect(searchBarLayout.id, ConstraintSet.START, topSection.id, ConstraintSet.START)
         topSectionSet.connect(searchBarLayout.id, ConstraintSet.END, topSection.id, ConstraintSet.END)
 
-        topSectionSet.connect(productsScroll.id, ConstraintSet.TOP, searchBarLayout.id, ConstraintSet.BOTTOM, resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._8sdp))
+        topSectionSet.connect(pendingBadge!!.id, ConstraintSet.TOP, searchBarLayout.id, ConstraintSet.BOTTOM, resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._2sdp))
+        topSectionSet.connect(pendingBadge!!.id, ConstraintSet.START, topSection.id, ConstraintSet.START)
+        topSectionSet.connect(pendingBadge!!.id, ConstraintSet.END, topSection.id, ConstraintSet.END)
+        topSectionSet.connect(productsScroll.id, ConstraintSet.TOP, pendingBadge!!.id, ConstraintSet.BOTTOM, resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._4sdp))
         topSectionSet.connect(productsScroll.id, ConstraintSet.BOTTOM, topSection.id, ConstraintSet.BOTTOM)
         topSectionSet.connect(productsScroll.id, ConstraintSet.START, topSection.id, ConstraintSet.START)
         topSectionSet.connect(productsScroll.id, ConstraintSet.END, topSection.id, ConstraintSet.END)
@@ -350,6 +367,11 @@ class CounterActivity : ComponentActivity() {
         setContentView(mainRootLayout)
         loadProducts()
         alertHandler.post(alertRunnable)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPendingBadge()
     }
 
     private fun checkRestockAlert() {
@@ -847,6 +869,7 @@ class CounterActivity : ComponentActivity() {
                     Toast.makeText(this@CounterActivity, "Sale completed: #${response.id}", Toast.LENGTH_LONG).show()
                     loadProducts()
                     checkRestockAlert()
+                    refreshPendingBadge()
                 }
             } catch (e: HttpException) {
                 Log.e(TAG, "Server checkout HTTP ${e.code()}", e)
@@ -856,6 +879,7 @@ class CounterActivity : ComponentActivity() {
                     if (e.code() == 401) {
                         TokenStore.clear(this@CounterActivity)
                         Toast.makeText(this@CounterActivity, "Session expired. Sale queued for later sync.", Toast.LENGTH_LONG).show()
+                        refreshPendingBadge()
                     } else {
                         val msg = when (e.code()) {
                             409 -> "Sale queued (rejected: ${e.message()}). Will retry."
@@ -863,6 +887,7 @@ class CounterActivity : ComponentActivity() {
                             else -> "Sale queued (HTTP ${e.code()}). Will retry."
                         }
                         Toast.makeText(this@CounterActivity, msg, Toast.LENGTH_LONG).show()
+                        refreshPendingBadge()
                     }
                 }
             } catch (e: IOException) {
@@ -870,12 +895,14 @@ class CounterActivity : ComponentActivity() {
                 db.pendingSaleDao().markFailed(pendingId, PendingSale.STATUS_FAILED_RETRY, "Network error", System.currentTimeMillis())
                 withContext(Dispatchers.Main) {
                     Toast.makeText(this@CounterActivity, "Offline — sale queued for sync", Toast.LENGTH_LONG).show()
+                    refreshPendingBadge()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Server checkout error", e)
                 db.pendingSaleDao().markFailed(pendingId, PendingSale.STATUS_FAILED_RETRY, e.message ?: "Error", System.currentTimeMillis())
                 withContext(Dispatchers.Main) {
                     Toast.makeText(this@CounterActivity, "Sale queued (${e.localizedMessage})", Toast.LENGTH_LONG).show()
+                    refreshPendingBadge()
                 }
             }
         }
@@ -896,6 +923,42 @@ class CounterActivity : ComponentActivity() {
     }
 
     private fun playBeep() { try { toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 150) } catch (e: Exception) {} }
+
+    private fun refreshPendingBadge() {
+        if (!FeatureFlags.SERVER_MODE) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val db = AppDatabase.getDatabase(this@CounterActivity)
+            val pending = db.pendingSaleDao().countPending()
+            val failed = db.pendingSaleDao().countFailedAuth()
+            withContext(Dispatchers.Main) {
+                updatePendingBadgeUi(pending, failed)
+            }
+        }
+    }
+
+    private fun updatePendingBadgeUi(pending: Int, failed: Int) {
+        val badge = pendingBadge ?: return
+        when {
+            failed > 0 && pending > 0 -> {
+                badge.text = "${pending} queued, ${failed} need re-login"
+                badge.setTextColor(Color.parseColor("#FF5252"))
+                badge.visibility = View.VISIBLE
+            }
+            failed > 0 -> {
+                badge.text = "${failed} need re-login"
+                badge.setTextColor(Color.parseColor("#FF5252"))
+                badge.visibility = View.VISIBLE
+            }
+            pending > 0 -> {
+                badge.text = "${pending} pending sync"
+                badge.setTextColor(Color.parseColor("#FBBF24"))
+                badge.visibility = View.VISIBLE
+            }
+            else -> {
+                badge.visibility = View.GONE
+            }
+        }
+    }
 
     override fun onDestroy() {
         super.onDestroy()
