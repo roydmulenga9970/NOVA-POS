@@ -27,6 +27,7 @@ import androidx.lifecycle.lifecycleScope
 import com.example.pos.barcode.BarcodeProductLookup
 import com.example.pos.barcode.BarcodeScannerController
 import com.example.pos.data.AppDatabase
+import com.example.pos.data.PendingSale
 import com.example.pos.data.Product
 import com.example.pos.data.Sale
 import com.example.pos.data.SaleItem
@@ -35,11 +36,13 @@ import com.example.pos.network.FeatureFlags
 import com.example.pos.network.TokenStore
 import com.example.pos.network.dto.SaleItemRequestDto
 import com.example.pos.network.dto.SaleRequestDto
+import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -763,89 +766,116 @@ class CounterActivity : ComponentActivity() {
     }
 
     private fun performCheckoutServerMode(total: Double, received: Double) {
-        // Disable button immediately to prevent double-tap (B1 constraint).
+        // Disable button immediately to prevent double-tap.
         checkoutButton?.isEnabled = false
         checkoutButton?.text = "PROCESSING..."
 
         lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                // Defense in depth: re-check open cash session before posting.
-                val db = AppDatabase.getDatabase(this@CounterActivity)
-                val session = db.cashSessionDao().getOpenSession()
-                if (session == null) {
+            val db = AppDatabase.getDatabase(this@CounterActivity)
+            val session = db.cashSessionDao().getOpenSession()
+            if (session == null) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@CounterActivity, "Session expired or closed. Cannot process sale.", Toast.LENGTH_LONG).show()
+                    checkoutButton?.isEnabled = true
+                    checkoutButton?.text = "CHECKOUT"
+                }
+                return@launch
+            }
+
+            // Build the request using SERVER product IDs.
+            val items = mutableListOf<SaleItemRequestDto>()
+            for ((localId, cartItem) in cart) {
+                val serverId = serverIdByLocalId[localId]
+                if (serverId == null) {
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(this@CounterActivity, "Session expired or closed. Cannot process sale.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            this@CounterActivity,
+                            "'${cartItem.product.name}' is not a server product. Clear cart and try again.",
+                            Toast.LENGTH_LONG
+                        ).show()
                         checkoutButton?.isEnabled = true
                         checkoutButton?.text = "CHECKOUT"
                     }
                     return@launch
                 }
+                items.add(SaleItemRequestDto(productId = serverId, quantity = cartItem.quantity))
+            }
 
-                // Build the request using SERVER product IDs, not Room IDs.
-                val items = mutableListOf<SaleItemRequestDto>()
-                for ((localId, cartItem) in cart) {
-                    val serverId = serverIdByLocalId[localId]
-                    if (serverId == null) {
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(
-                                this@CounterActivity,
-                                "'${cartItem.product.name}' is not a server product. Clear cart and try again.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            checkoutButton?.isEnabled = true
-                            checkoutButton?.text = "CHECKOUT"
-                        }
-                        return@launch
-                    }
-                    items.add(SaleItemRequestDto(productId = serverId, quantity = cartItem.quantity))
-                }
+            // Phase D2: generate idempotency key + durably queue the sale first.
+            val idempotencyKey = UUID.randomUUID().toString()
+            val request = SaleRequestDto(items = items)
+            val requestJson = Gson().toJson(request)
+            val employeeId = TokenStore.identity(this@CounterActivity)?.employeeId ?: 0L
 
-                val response = ApiClient.service().createSale(SaleRequestDto(items = items))
+            val pendingSale = PendingSale(
+                idempotencyKey = idempotencyKey,
+                requestJson = requestJson,
+                businessId = FeatureFlags.DEFAULT_BUSINESS_ID,
+                employeeId = employeeId,
+                totalAmount = total,
+                amountReceived = received,
+                status = PendingSale.STATUS_PENDING
+            )
 
-                // Success: cart clears ONLY here, after a successful 2xx response (B1 constraint).
+            val pendingIdLong = try {
+                db.pendingSaleDao().insert(pendingSale)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to queue sale", e)
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(this@CounterActivity, "Sale completed: #${response.id}", Toast.LENGTH_LONG).show()
-                    cart.clear()
-                    moneyReceivedInput.text.clear()
-                    updateCartUI()
-                    loadProducts()
-                    checkRestockAlert()
+                    Toast.makeText(this@CounterActivity, "Could not queue sale: ${e.message}", Toast.LENGTH_LONG).show()
                     checkoutButton?.isEnabled = true
                     checkoutButton?.text = "CHECKOUT"
+                }
+                return@launch
+            }
+            val pendingId = pendingIdLong.toInt()
+
+            // Cart clears as soon as the sale is durable locally (offline-first).
+            withContext(Dispatchers.Main) {
+                cart.clear()
+                moneyReceivedInput.text.clear()
+                updateCartUI()
+                checkoutButton?.isEnabled = true
+                checkoutButton?.text = "CHECKOUT"
+            }
+
+            // Try immediate submission. Failures leave the row queued for the worker.
+            try {
+                val response = ApiClient.service().createSale(idempotencyKey, request)
+                db.pendingSaleDao().markSynced(pendingId, System.currentTimeMillis())
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@CounterActivity, "Sale completed: #${response.id}", Toast.LENGTH_LONG).show()
+                    loadProducts()
+                    checkRestockAlert()
                 }
             } catch (e: HttpException) {
                 Log.e(TAG, "Server checkout HTTP ${e.code()}", e)
+                val status = if (e.code() == 401) PendingSale.STATUS_FAILED_AUTH else PendingSale.STATUS_FAILED_RETRY
+                db.pendingSaleDao().markFailed(pendingId, status, "HTTP ${e.code()}", System.currentTimeMillis())
                 withContext(Dispatchers.Main) {
                     if (e.code() == 401) {
                         TokenStore.clear(this@CounterActivity)
-                        Toast.makeText(this@CounterActivity, "Session expired. Please log in again.", Toast.LENGTH_LONG).show()
-                        startActivity(Intent(this@CounterActivity, CashierLoginActivity::class.java))
-                        finish()
-                        return@withContext
+                        Toast.makeText(this@CounterActivity, "Session expired. Sale queued for later sync.", Toast.LENGTH_LONG).show()
+                    } else {
+                        val msg = when (e.code()) {
+                            409 -> "Sale queued (rejected: ${e.message()}). Will retry."
+                            400 -> "Sale queued (invalid). Will retry."
+                            else -> "Sale queued (HTTP ${e.code()}). Will retry."
+                        }
+                        Toast.makeText(this@CounterActivity, msg, Toast.LENGTH_LONG).show()
                     }
-                    // Failure: cart preserved (B1 constraint).
-                    val msg = when (e.code()) {
-                        409 -> "Insufficient stock or invalid sale. Cart preserved."
-                        400 -> "Sale rejected by server. Cart preserved."
-                        else -> "Sale failed (${e.code()}). Cart preserved."
-                    }
-                    Toast.makeText(this@CounterActivity, msg, Toast.LENGTH_LONG).show()
-                    checkoutButton?.isEnabled = true
-                    checkoutButton?.text = "CHECKOUT"
                 }
             } catch (e: IOException) {
                 Log.e(TAG, "Server checkout network error", e)
+                db.pendingSaleDao().markFailed(pendingId, PendingSale.STATUS_FAILED_RETRY, "Network error", System.currentTimeMillis())
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(this@CounterActivity, "Cannot reach server. Cart preserved.", Toast.LENGTH_LONG).show()
-                    checkoutButton?.isEnabled = true
-                    checkoutButton?.text = "CHECKOUT"
+                    Toast.makeText(this@CounterActivity, "Offline — sale queued for sync", Toast.LENGTH_LONG).show()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Server checkout error", e)
+                db.pendingSaleDao().markFailed(pendingId, PendingSale.STATUS_FAILED_RETRY, e.message ?: "Error", System.currentTimeMillis())
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(this@CounterActivity, "Sale error: ${e.localizedMessage}. Cart preserved.", Toast.LENGTH_LONG).show()
-                    checkoutButton?.isEnabled = true
-                    checkoutButton?.text = "CHECKOUT"
+                    Toast.makeText(this@CounterActivity, "Sale queued (${e.localizedMessage})", Toast.LENGTH_LONG).show()
                 }
             }
         }

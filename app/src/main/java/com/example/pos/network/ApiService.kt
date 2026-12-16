@@ -12,6 +12,7 @@ import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Path
 import retrofit2.http.Query
+import retrofit2.http.Header
 
 /**
  * Retrofit interface for the NOVEX Retail POS backend.
@@ -51,7 +52,10 @@ interface ApiService {
     // ---- Sales ----
 
     @POST("api/sales")
-    suspend fun createSale(@Body body: SaleRequestDto): SaleResponseDto
+    suspend fun createSale(
+        @Header("Idempotency-Key") idempotencyKey: String?,
+        @Body body: SaleRequestDto
+    ): SaleResponseDto
 
     @GET("api/sales")
     suspend fun getSales(): List<SaleResponseDto>
