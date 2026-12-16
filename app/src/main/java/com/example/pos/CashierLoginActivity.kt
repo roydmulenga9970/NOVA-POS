@@ -17,6 +17,7 @@ import com.example.pos.network.ApiClient
 import com.example.pos.network.FeatureFlags
 import com.example.pos.network.TokenStore
 import com.example.pos.network.dto.CashierLoginRequestDto
+import com.example.pos.sync.PendingSalesSyncWorker
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
 import java.io.IOException
@@ -237,6 +238,9 @@ class CashierLoginActivity : ComponentActivity() {
                         role = response.role,
                         expiresAtIso = response.expiresAt
                     )
+                )
+                PendingSalesSyncWorker.enqueueImmediate(
+                    this@CashierLoginActivity.applicationContext
                 )
                 navigateToDashboard(response.name)
             } catch (e: HttpException) {

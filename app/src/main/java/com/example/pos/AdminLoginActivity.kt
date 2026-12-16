@@ -23,6 +23,7 @@ import com.example.pos.network.ApiClient
 import com.example.pos.network.FeatureFlags
 import com.example.pos.network.TokenStore
 import com.example.pos.network.dto.AdminLoginRequestDto
+import com.example.pos.sync.PendingSalesSyncWorker
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
 import java.io.IOException
@@ -217,6 +218,9 @@ class AdminLoginActivity : ComponentActivity() {
                         role = response.role,
                         expiresAtIso = response.expiresAt
                     )
+                )
+                PendingSalesSyncWorker.enqueueImmediate(
+                    this@AdminLoginActivity.applicationContext
                 )
                 navigateToDashboard()
             } catch (e: HttpException) {
