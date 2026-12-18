@@ -54,6 +54,7 @@ class AdminDashboardActivity : ComponentActivity() {
     private var staffName = "Admin"
     private var pendingSyncCount = 0
     private var failedAuthCount = 0
+    private var permanentFailureCount = 0
 
     private lateinit var mainRootLayout: ConstraintLayout
     private var isRestockAlertIgnored = false
@@ -1070,7 +1071,7 @@ class AdminDashboardActivity : ComponentActivity() {
         managerInfo.text = "$staffName ($role)  $currentTime$suffix"
         managerInfo.setTextColor(
             when {
-                failedAuthCount > 0 -> Color.parseColor("#FF5252")
+                failedAuthCount > 0 || permanentFailureCount > 0 -> Color.parseColor("#FF5252")
                 pendingSyncCount > 0 -> Color.parseColor("#FBBF24")
                 else -> Color.WHITE
             }
@@ -1078,23 +1079,41 @@ class AdminDashboardActivity : ComponentActivity() {
     }
 
     private fun syncStatusSuffix(): String {
-        return when {
-            failedAuthCount > 0 && pendingSyncCount > 0 -> "  • ${pendingSyncCount} queued, ${failedAuthCount} re-login"
-            failedAuthCount > 0 -> "  • ${failedAuthCount} need re-login"
-            pendingSyncCount > 0 -> "  • ${pendingSyncCount} queued"
-            else -> ""
-        }
+        val parts = mutableListOf<String>()
+        if (pendingSyncCount > 0) parts.add("$pendingSyncCount queued")
+        if (failedAuthCount > 0) parts.add("$failedAuthCount need re-login")
+        if (permanentFailureCount > 0) parts.add("$permanentFailureCount rejected")
+        return if (parts.isEmpty()) "" else "  • " + parts.joinToString(", ")
     }
 
     private fun refreshSyncStatus() {
         if (!FeatureFlags.SERVER_MODE) return
+        val identity = TokenStore.identity(this@AdminDashboardActivity)
+        if (identity == null || identity.token.isBlank()) {
+            pendingSyncCount = 0
+            failedAuthCount = 0
+            permanentFailureCount = 0
+            updateTime()
+            return
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             val db = AppDatabase.getDatabase(this@AdminDashboardActivity)
-            val pending = db.pendingSaleDao().countPending()
-            val failed = db.pendingSaleDao().countFailedAuth()
+            val pending = db.pendingSaleDao().countPending(
+                FeatureFlags.DEFAULT_BUSINESS_ID,
+                identity.employeeId
+            )
+            val failed = db.pendingSaleDao().countFailedAuth(
+                FeatureFlags.DEFAULT_BUSINESS_ID,
+                identity.employeeId
+            )
+            val permanent = db.pendingSaleDao().countFailedPermanent(
+                FeatureFlags.DEFAULT_BUSINESS_ID,
+                identity.employeeId
+            )
             withContext(Dispatchers.Main) {
                 pendingSyncCount = pending
                 failedAuthCount = failed
+                permanentFailureCount = permanent
                 updateTime()
             }
         }

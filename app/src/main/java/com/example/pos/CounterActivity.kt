@@ -827,7 +827,20 @@ class CounterActivity : ComponentActivity() {
             val idempotencyKey = UUID.randomUUID().toString()
             val request = SaleRequestDto(items = items)
             val requestJson = Gson().toJson(request)
-            val employeeId = TokenStore.identity(this@CounterActivity)?.employeeId ?: 0L
+            val identity = TokenStore.identity(this@CounterActivity)
+            if (identity == null || identity.token.isBlank()) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        this@CounterActivity,
+                        "Your session is missing. Log in again before checkout.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    checkoutButton?.isEnabled = true
+                    checkoutButton?.text = "CHECKOUT"
+                }
+                return@launch
+            }
+            val employeeId = identity.employeeId
 
             val pendingSale = PendingSale(
                 idempotencyKey = idempotencyKey,
@@ -872,23 +885,47 @@ class CounterActivity : ComponentActivity() {
                     refreshPendingBadge()
                 }
             } catch (e: HttpException) {
-                Log.e(TAG, "Server checkout HTTP ${e.code()}", e)
-                val status = if (e.code() == 401) PendingSale.STATUS_FAILED_AUTH else PendingSale.STATUS_FAILED_RETRY
-                db.pendingSaleDao().markFailed(pendingId, status, "HTTP ${e.code()}", System.currentTimeMillis())
+                val code = e.code()
+                val errorBody = try {
+                    e.response()?.errorBody()?.string().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                val isStockShortage = code == 409 &&
+                    errorBody.contains("Insufficient stock", ignoreCase = true)
+                val isPermanent = code == 400 || code == 403 || code == 404 ||
+                    (code in 405..499 && code != 408 && code != 409 && code != 429) ||
+                    (code == 409 && !isStockShortage)
+
+                Log.e(TAG, "Server checkout HTTP $code", e)
+                val status = when {
+                    code == 401 -> PendingSale.STATUS_FAILED_AUTH
+                    isPermanent -> PendingSale.STATUS_FAILED_PERMANENT
+                    else -> PendingSale.STATUS_FAILED_RETRY
+                }
+                val failureDetail = when {
+                    code == 401 -> "HTTP 401"
+                    isPermanent -> errorBody.take(300).ifBlank { "HTTP $code - requires manual review" }
+                    else -> "HTTP $code"
+                }
+                db.pendingSaleDao().markFailed(
+                    pendingId,
+                    status,
+                    failureDetail,
+                    System.currentTimeMillis()
+                )
                 withContext(Dispatchers.Main) {
-                    if (e.code() == 401) {
-                        TokenStore.clear(this@CounterActivity)
-                        Toast.makeText(this@CounterActivity, "Session expired. Sale queued for later sync.", Toast.LENGTH_LONG).show()
-                        refreshPendingBadge()
-                    } else {
-                        val msg = when (e.code()) {
-                            409 -> "Sale queued (rejected: ${e.message()}). Will retry."
-                            400 -> "Sale queued (invalid). Will retry."
-                            else -> "Sale queued (HTTP ${e.code()}). Will retry."
+                    val msg = when {
+                        code == 401 -> {
+                            TokenStore.clear(this@CounterActivity)
+                            "Session expired. Sale saved locally; log in again to sync."
                         }
-                        Toast.makeText(this@CounterActivity, msg, Toast.LENGTH_LONG).show()
-                        refreshPendingBadge()
+                        isPermanent -> "Sale rejected permanently (HTTP $code). Contact an administrator."
+                        isStockShortage -> "Insufficient stock. Sale remains queued and will retry after restocking."
+                        else -> "Server temporarily unavailable (HTTP $code). Sale queued for retry."
                     }
+                    Toast.makeText(this@CounterActivity, msg, Toast.LENGTH_LONG).show()
+                    refreshPendingBadge()
                 }
             } catch (e: IOException) {
                 Log.e(TAG, "Server checkout network error", e)
@@ -926,38 +963,48 @@ class CounterActivity : ComponentActivity() {
 
     private fun refreshPendingBadge() {
         if (!FeatureFlags.SERVER_MODE) return
+        val identity = TokenStore.identity(this@CounterActivity)
+        if (identity == null || identity.token.isBlank()) {
+            updatePendingBadgeUi(0, 0, 0)
+            return
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             val db = AppDatabase.getDatabase(this@CounterActivity)
-            val pending = db.pendingSaleDao().countPending()
-            val failed = db.pendingSaleDao().countFailedAuth()
+            val pending = db.pendingSaleDao().countPending(
+                FeatureFlags.DEFAULT_BUSINESS_ID,
+                identity.employeeId
+            )
+            val failed = db.pendingSaleDao().countFailedAuth(
+                FeatureFlags.DEFAULT_BUSINESS_ID,
+                identity.employeeId
+            )
+            val permanent = db.pendingSaleDao().countFailedPermanent(
+                FeatureFlags.DEFAULT_BUSINESS_ID,
+                identity.employeeId
+            )
             withContext(Dispatchers.Main) {
-                updatePendingBadgeUi(pending, failed)
+                updatePendingBadgeUi(pending, failed, permanent)
             }
         }
     }
 
-    private fun updatePendingBadgeUi(pending: Int, failed: Int) {
+    private fun updatePendingBadgeUi(pending: Int, failed: Int, permanent: Int) {
         val badge = pendingBadge ?: return
-        when {
-            failed > 0 && pending > 0 -> {
-                badge.text = "${pending} queued, ${failed} need re-login"
-                badge.setTextColor(Color.parseColor("#FF5252"))
-                badge.visibility = View.VISIBLE
-            }
-            failed > 0 -> {
-                badge.text = "${failed} need re-login"
-                badge.setTextColor(Color.parseColor("#FF5252"))
-                badge.visibility = View.VISIBLE
-            }
-            pending > 0 -> {
-                badge.text = "${pending} pending sync"
-                badge.setTextColor(Color.parseColor("#FBBF24"))
-                badge.visibility = View.VISIBLE
-            }
-            else -> {
-                badge.visibility = View.GONE
-            }
+        val parts = mutableListOf<String>()
+        if (pending > 0) parts.add("$pending pending sync")
+        if (failed > 0) parts.add("$failed need re-login")
+        if (permanent > 0) parts.add("$permanent rejected")
+        if (parts.isEmpty()) {
+            badge.visibility = View.GONE
+            return
         }
+
+        badge.text = parts.joinToString(", ")
+        badge.setTextColor(
+            if (failed > 0 || permanent > 0) Color.parseColor("#FF5252")
+            else Color.parseColor("#FBBF24")
+        )
+        badge.visibility = View.VISIBLE
     }
 
     override fun onDestroy() {

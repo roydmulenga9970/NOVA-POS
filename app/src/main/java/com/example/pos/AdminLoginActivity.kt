@@ -19,6 +19,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.lifecycle.lifecycleScope
+import com.example.pos.data.AppDatabase
 import com.example.pos.network.ApiClient
 import com.example.pos.network.FeatureFlags
 import com.example.pos.network.TokenStore
@@ -219,6 +220,19 @@ class AdminLoginActivity : ComponentActivity() {
                         expiresAtIso = response.expiresAt
                     )
                 )
+                try {
+                    AppDatabase.getDatabase(this@AdminLoginActivity).pendingSaleDao()
+                        .requeueFailedAuthForIdentity(
+                            FeatureFlags.DEFAULT_BUSINESS_ID,
+                            response.employeeId
+                        )
+                } catch (e: Exception) {
+                    android.util.Log.e(
+                        "AdminLogin",
+                        "Failed to requeue this employee's auth-failed sales",
+                        e
+                    )
+                }
                 PendingSalesSyncWorker.enqueueImmediate(
                     this@AdminLoginActivity.applicationContext
                 )

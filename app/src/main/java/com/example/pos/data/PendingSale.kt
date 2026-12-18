@@ -30,5 +30,6 @@ data class PendingSale(
         const val STATUS_SYNCED = "SYNCED"
         const val STATUS_FAILED_RETRY = "FAILED_RETRY"
         const val STATUS_FAILED_AUTH = "FAILED_AUTH"
+        const val STATUS_FAILED_PERMANENT = "FAILED_PERMANENT"
     }
 }

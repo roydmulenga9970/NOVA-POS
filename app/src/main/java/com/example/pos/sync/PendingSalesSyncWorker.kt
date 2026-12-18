@@ -35,19 +35,18 @@ import java.util.concurrent.TimeUnit
  * Status transitions:
  *   PENDING / FAILED_RETRY -> SYNCED         on 201
  *   PENDING / FAILED_RETRY -> FAILED_RETRY   on transient error (network, 5xx)
- *   PENDING / FAILED_RETRY -> FAILED_RETRY   on 4xx (except 401)
- *   PENDING / FAILED_RETRY -> FAILED_AUTH    on 401 (token expired)
+ *   PENDING / FAILED_RETRY -> FAILED_PERMANENT on invalid or conflicting sale
+ *   PENDING / FAILED_RETRY -> FAILED_AUTH      on 401 (token expired)
+ *   PENDING / FAILED_RETRY -> FAILED_RETRY     on recoverable stock shortage,
+ *                                                network or server error
  *
  * Constraints: NetworkType.CONNECTED — WorkManager automatically retries
  * when connectivity returns. Periodic (15 min) ensures eventual drain.
  * One-time enqueues on app launch + after login for faster pickup.
  *
- * Known limitation (deferred to a later phase): the worker submits pending
- * sales with whichever token is currently in TokenStore. If two employees
- * from different businesses queued sales and only one logs in, the other's
- * sale would be submitted with the wrong business context. Today only
- * business id=1 exists and all tokens are for business 1, so this cannot
- * occur. Multi-business filter is a later-phase change.
+ * Queue isolation: only sales belonging to the configured business and
+ * currently authenticated employee are selected. Other employees' sales
+ * remain queued until that employee authenticates again.
  */
 class PendingSalesSyncWorker(
     context: Context,
@@ -104,9 +103,9 @@ class PendingSalesSyncWorker(
         }
 
         val ctx = applicationContext
-        val token = TokenStore.token(ctx)
-        if (token.isNullOrBlank()) {
-            Log.d(TAG, "No auth token - skipping pending-sale sync")
+        val identity = TokenStore.identity(ctx)
+        if (identity == null || identity.token.isBlank()) {
+            Log.d(TAG, "No complete auth identity - skipping pending-sale sync")
             return Result.success()
         }
 
@@ -114,7 +113,10 @@ class PendingSalesSyncWorker(
         ApiClient.init(ctx)
 
         val db = AppDatabase.getDatabase(ctx)
-        val pending = db.pendingSaleDao().getPending()
+        val pending = db.pendingSaleDao().getPending(
+            FeatureFlags.DEFAULT_BUSINESS_ID,
+            identity.employeeId
+        )
         if (pending.isEmpty()) {
             Log.d(TAG, "No pending sales")
             return Result.success()
@@ -125,14 +127,22 @@ class PendingSalesSyncWorker(
         var needsRetry = false
 
         for (sale in pending) {
+            val activeIdentity = TokenStore.identity(ctx)
+            if (activeIdentity == null ||
+                activeIdentity.employeeId != identity.employeeId ||
+                activeIdentity.token != identity.token) {
+                Log.w(TAG, "Active identity changed; stopping this sync run")
+                break
+            }
+
             val request: SaleRequestDto = try {
                 gson.fromJson(sale.requestJson, SaleRequestDto::class.java)
             } catch (e: Exception) {
                 Log.e(TAG, "Corrupt pending sale #${sale.id}", e)
                 db.pendingSaleDao().markFailed(
                     sale.id,
-                    PendingSale.STATUS_FAILED_RETRY,
-                    "Corrupt payload",
+                    PendingSale.STATUS_FAILED_PERMANENT,
+                    "Corrupt payload - requires manual review",
                     System.currentTimeMillis()
                 )
                 continue
@@ -148,6 +158,17 @@ class PendingSalesSyncWorker(
                 Log.d(TAG, "Synced pending sale #${sale.id} -> server #${response.id}")
             } catch (e: HttpException) {
                 val code = e.code()
+                val errorBody = try {
+                    e.response()?.errorBody()?.string().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                val isStockShortage = code == 409 &&
+                    errorBody.contains("Insufficient stock", ignoreCase = true)
+                val isPermanent = code == 400 || code == 403 || code == 404 ||
+                    (code in 405..499 && code != 408 && code != 409 && code != 429) ||
+                    (code == 409 && !isStockShortage)
+
                 Log.w(TAG, "Pending sale #${sale.id} HTTP $code: ${e.message()}")
                 when {
                     code == 401 -> {
@@ -161,21 +182,15 @@ class PendingSalesSyncWorker(
                         Log.w(TAG, "Auth expired - stopping sync")
                         break
                     }
-                    code == 409 -> {
+                    isPermanent -> {
+                        val detail = errorBody.take(300).ifBlank { "HTTP $code - requires manual review" }
                         db.pendingSaleDao().markFailed(
                             sale.id,
-                            PendingSale.STATUS_FAILED_RETRY,
-                            "HTTP 409",
+                            PendingSale.STATUS_FAILED_PERMANENT,
+                            detail,
                             System.currentTimeMillis()
                         )
-                    }
-                    code in 400..499 -> {
-                        db.pendingSaleDao().markFailed(
-                            sale.id,
-                            PendingSale.STATUS_FAILED_RETRY,
-                            "HTTP $code",
-                            System.currentTimeMillis()
-                        )
+                        Log.w(TAG, "Sale #${sale.id} permanently rejected")
                     }
                     else -> {
                         db.pendingSaleDao().markFailed(

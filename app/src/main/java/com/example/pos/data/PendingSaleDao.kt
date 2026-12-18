@@ -10,8 +10,11 @@ interface PendingSaleDao {
     @Insert
     suspend fun insert(sale: PendingSale): Long
 
-    @Query("SELECT * FROM pending_sales WHERE status IN ('PENDING', 'FAILED_RETRY') ORDER BY createdAt ASC")
-    suspend fun getPending(): List<PendingSale>
+    @Query("SELECT * FROM pending_sales WHERE businessId = :businessId AND employeeId = :employeeId AND status IN ('PENDING', 'FAILED_RETRY') ORDER BY createdAt ASC")
+    suspend fun getPending(businessId: Long, employeeId: Long): List<PendingSale>
+
+    @Query("UPDATE pending_sales SET status = 'PENDING', lastError = NULL WHERE businessId = :businessId AND employeeId = :employeeId AND status = 'FAILED_AUTH'")
+    suspend fun requeueFailedAuthForIdentity(businessId: Long, employeeId: Long): Int
 
     @Query("SELECT * FROM pending_sales WHERE idempotencyKey = :key LIMIT 1")
     suspend fun getByKey(key: String): PendingSale?
@@ -22,11 +25,14 @@ interface PendingSaleDao {
     @Query("SELECT * FROM pending_sales ORDER BY createdAt DESC")
     suspend fun getAll(): List<PendingSale>
 
-    @Query("SELECT COUNT(*) FROM pending_sales WHERE status IN ('PENDING', 'FAILED_RETRY')")
-    suspend fun countPending(): Int
+    @Query("SELECT COUNT(*) FROM pending_sales WHERE businessId = :businessId AND employeeId = :employeeId AND status IN ('PENDING', 'FAILED_RETRY')")
+    suspend fun countPending(businessId: Long, employeeId: Long): Int
 
-    @Query("SELECT COUNT(*) FROM pending_sales WHERE status = 'FAILED_AUTH'")
-    suspend fun countFailedAuth(): Int
+    @Query("SELECT COUNT(*) FROM pending_sales WHERE businessId = :businessId AND employeeId = :employeeId AND status = 'FAILED_AUTH'")
+    suspend fun countFailedAuth(businessId: Long, employeeId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM pending_sales WHERE businessId = :businessId AND employeeId = :employeeId AND status = 'FAILED_PERMANENT'")
+    suspend fun countFailedPermanent(businessId: Long, employeeId: Long): Int
 
     @Query("UPDATE pending_sales SET status = 'SYNCED', lastAttemptAt = :attemptTime, lastError = NULL WHERE id = :id")
     suspend fun markSynced(id: Int, attemptTime: Long)
