@@ -28,6 +28,7 @@ import com.example.pos.barcode.BarcodeProductLookup
 import com.example.pos.barcode.BarcodeScannerController
 import com.example.pos.data.AppDatabase
 import com.example.pos.data.PendingSale
+import com.example.pos.data.StockShortage
 import com.example.pos.data.Product
 import com.example.pos.data.Sale
 import com.example.pos.data.SaleItem
@@ -557,6 +558,13 @@ class CounterActivity : ComponentActivity() {
                 allProducts = converted
                 filteredProducts = allProducts
                 serverIdByLocalId = newServerMap
+                try {
+                    val db = AppDatabase.getDatabase(this@CounterActivity)
+                    db.productDao().upsertAll(converted)
+                    Log.d(TAG, "loadProductsFromServer: persisted ${converted.size} products to Room")
+                } catch (e: Exception) {
+                    Log.e(TAG, "loadProductsFromServer: Room persist failed (in-memory still shown)", e)
+                }
                 Log.d(TAG, "loadProductsFromServer: loaded ${converted.size} products")
                 withContext(Dispatchers.Main) {
                     updateProductsGrid()
@@ -575,6 +583,25 @@ class CounterActivity : ComponentActivity() {
                 }
             } catch (e: IOException) {
                 Log.e(TAG, "loadProductsFromServer network error", e)
+                try {
+                    val db = AppDatabase.getDatabase(this@CounterActivity)
+                    val cached = db.productDao().getAllProducts()
+                    if (cached.isNotEmpty()) {
+                        val fallbackMap = mutableMapOf<Int, Long>()
+                        for (p in cached) fallbackMap[p.id] = p.id.toLong()
+                        allProducts = cached
+                        filteredProducts = cached
+                        serverIdByLocalId = fallbackMap
+                        Log.d(TAG, "loadProductsFromServer: offline fallback loaded ${cached.size} from Room")
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@CounterActivity, "Offline — showing cached products", Toast.LENGTH_SHORT).show()
+                            updateProductsGrid()
+                        }
+                        return@launch
+                    }
+                } catch (e2: Exception) {
+                    Log.e(TAG, "loadProductsFromServer: Room fallback failed", e2)
+                }
                 withContext(Dispatchers.Main) {
                     Toast.makeText(this@CounterActivity, "Cannot reach server. Please check connection.", Toast.LENGTH_LONG).show()
                 }
@@ -804,6 +831,27 @@ class CounterActivity : ComponentActivity() {
                 return@launch
             }
 
+            // Stock guard: reject if any cart item exceeds local currentInventory.
+            // Prevents overselling beyond server stock (defect #2, 19 Dec device test).
+            val shortages = mutableListOf<StockShortage>()
+            for ((_, cartItem) in cart) {
+                if (cartItem.quantity > cartItem.product.currentInventory) {
+                    shortages.add(StockShortage(
+                        productName = cartItem.product.name,
+                        available = cartItem.product.currentInventory,
+                        requested = cartItem.quantity
+                    ))
+                }
+            }
+            if (shortages.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    checkoutButton?.isEnabled = true
+                    checkoutButton?.text = "CHECKOUT"
+                    showShortageDialog(shortages)
+                }
+                return@launch
+            }
+
             // Build the request using SERVER product IDs.
             val items = mutableListOf<SaleItemRequestDto>()
             for ((localId, cartItem) in cart) {
@@ -864,6 +912,27 @@ class CounterActivity : ComponentActivity() {
                 return@launch
             }
             val pendingId = pendingIdLong.toInt()
+
+            // Local stock decrement so a subsequent offline sale sees reduced
+            // quantity and the guard above catches oversells before queueing.
+            // Online path: loadProducts() after success overwrites with server truth.
+            // Offline path: this is the only source of truth until next online fetch.
+            try {
+                val decremented = mutableListOf<Product>()
+                for ((_, cartItem) in cart) {
+                    val p = cartItem.product
+                    val newQty = (p.currentInventory - cartItem.quantity).coerceAtLeast(0)
+                    decremented.add(p.copy(currentInventory = newQty))
+                }
+                if (decremented.isNotEmpty()) {
+                    db.productDao().upsertAll(decremented)
+                    val byId = decremented.associateBy { it.id }
+                    allProducts = allProducts.map { byId[it.id] ?: it }
+                    filteredProducts = filteredProducts.map { byId[it.id] ?: it }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Local stock decrement failed (guard may be less strict next scan)", e)
+            }
 
             // Cart clears as soon as the sale is durable locally (offline-first).
             withContext(Dispatchers.Main) {

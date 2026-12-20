@@ -13,6 +13,9 @@ interface ProductDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(product: Product)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(products: List<Product>)
+
     @Update
     suspend fun update(product: Product)
 
