@@ -38,6 +38,7 @@ import com.example.pos.network.TokenStore
 import com.example.pos.network.dto.SaleItemRequestDto
 import com.example.pos.network.dto.SaleRequestDto
 import com.google.gson.Gson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -560,8 +561,10 @@ class CounterActivity : ComponentActivity() {
                 serverIdByLocalId = newServerMap
                 try {
                     val db = AppDatabase.getDatabase(this@CounterActivity)
-                    db.productDao().upsertAll(converted)
+                    db.productDao().replaceAll(converted)
                     Log.d(TAG, "loadProductsFromServer: persisted ${converted.size} products to Room")
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "loadProductsFromServer: Room persist failed (in-memory still shown)", e)
                 }
@@ -599,6 +602,8 @@ class CounterActivity : ComponentActivity() {
                         }
                         return@launch
                     }
+                } catch (e2: CancellationException) {
+                    throw e2
                 } catch (e2: Exception) {
                     Log.e(TAG, "loadProductsFromServer: Room fallback failed", e2)
                 }
@@ -844,12 +849,79 @@ class CounterActivity : ComponentActivity() {
                 }
             }
             if (shortages.isNotEmpty()) {
-                withContext(Dispatchers.Main) {
-                    checkoutButton?.isEnabled = true
-                    checkoutButton?.text = "CHECKOUT"
-                    showShortageDialog(shortages)
+                var resolvedShortages = shortages
+                if (FeatureFlags.SERVER_MODE) {
+                    try {
+                        val dtos = ApiClient.service().getProducts()
+                        val newServerMap = mutableMapOf<Int, Long>()
+                        val converted = mutableListOf<Product>()
+                        val qtyByServerId = mutableMapOf<Long, Int>()
+                        for (dto in dtos) {
+                            if (dto.id > Int.MAX_VALUE) continue
+                            val localId = dto.id.toInt()
+                            newServerMap[localId] = dto.id
+                            qtyByServerId[dto.id] = dto.quantity
+                            converted.add(
+                                Product(
+                                    id = localId,
+                                    name = dto.name,
+                                    barcode = dto.barcode,
+                                    description = "",
+                                    sellingPrice = dto.price,
+                                    costPrice = 0.0,
+                                    currentInventory = dto.quantity,
+                                    imagePath = null,
+                                    isSynced = true,
+                                    lastUpdated = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                        allProducts = converted
+                        filteredProducts = allProducts
+                        serverIdByLocalId = newServerMap
+                        try {
+                            db.productDao().replaceAll(converted)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.e(TAG, "checkout refresh: Room replaceAll failed", e)
+                        }
+
+                        val refreshedShortages = mutableListOf<StockShortage>()
+                        for ((localId, cartItem) in cart) {
+                            val serverId = serverIdByLocalId[localId] ?: localId.toLong()
+                            val latestStock = qtyByServerId[serverId] ?: cartItem.product.currentInventory
+                            val updatedProduct = cartItem.product.copy(currentInventory = latestStock)
+                            cart[localId] = cartItem.copy(product = updatedProduct)
+                            if (cartItem.quantity > latestStock) {
+                                refreshedShortages.add(
+                                    StockShortage(
+                                        productName = updatedProduct.name,
+                                        available = latestStock,
+                                        requested = cartItem.quantity
+                                    )
+                                )
+                            }
+                        }
+                        resolvedShortages = refreshedShortages
+                        withContext(Dispatchers.Main) {
+                            updateProductsGrid()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "checkout refresh failed; keeping local shortage guard", e)
+                    }
                 }
-                return@launch
+
+                if (resolvedShortages.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        checkoutButton?.isEnabled = true
+                        checkoutButton?.text = "CHECKOUT"
+                        showShortageDialog(resolvedShortages)
+                    }
+                    return@launch
+                }
             }
 
             // Build the request using SERVER product IDs.
@@ -960,10 +1032,15 @@ class CounterActivity : ComponentActivity() {
                 } catch (_: Exception) {
                     ""
                 }
-                val isStockShortage = code == 409 &&
-                    errorBody.contains("Insufficient stock", ignoreCase = true)
+                val errorCode = if (code == 409) extractErrorCode(errorBody) else ""
+                val isIdempotencyConflict = code == 409 && errorCode == "IDEMPOTENCY_KEY_REUSED"
+                val isStockShortage = code == 409 && (
+                    errorCode == "INSUFFICIENT_STOCK" ||
+                        (errorCode.isEmpty() && errorBody.contains("Insufficient stock", ignoreCase = true))
+                    )
                 val isPermanent = code == 400 || code == 403 || code == 404 ||
                     (code in 405..499 && code != 408 && code != 409 && code != 429) ||
+                    isIdempotencyConflict ||
                     (code == 409 && !isStockShortage)
 
                 Log.e(TAG, "Server checkout HTTP $code", e)
@@ -1083,4 +1160,18 @@ class CounterActivity : ComponentActivity() {
         toneGenerator?.release()
         alertHandler.removeCallbacks(alertRunnable)
     }
+
+private fun extractErrorCode(errorBody: String): String {
+    if (errorBody.isBlank()) return ""
+    val startKey = "\"code\""
+    val idx = errorBody.indexOf(startKey)
+    if (idx < 0) return ""
+    val colonIdx = errorBody.indexOf(':', idx + startKey.length)
+    if (colonIdx < 0) return ""
+    val firstQuote = errorBody.indexOf('"', colonIdx + 1)
+    if (firstQuote < 0) return ""
+    val secondQuote = errorBody.indexOf('"', firstQuote + 1)
+    if (secondQuote < 0) return ""
+    return errorBody.substring(firstQuote + 1, secondQuote).trim()
+}
 }

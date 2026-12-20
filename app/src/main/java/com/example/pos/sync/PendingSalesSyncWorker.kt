@@ -163,10 +163,15 @@ class PendingSalesSyncWorker(
                 } catch (_: Exception) {
                     ""
                 }
-                val isStockShortage = code == 409 &&
-                    errorBody.contains("Insufficient stock", ignoreCase = true)
+                val errorCode = if (code == 409) extractErrorCode(errorBody) else ""
+                val isIdempotencyConflict = code == 409 && errorCode == "IDEMPOTENCY_KEY_REUSED"
+                val isStockShortage = code == 409 && (
+                    errorCode == "INSUFFICIENT_STOCK" ||
+                        (errorCode.isEmpty() && errorBody.contains("Insufficient stock", ignoreCase = true))
+                    )
                 val isPermanent = code == 400 || code == 403 || code == 404 ||
                     (code in 405..499 && code != 408 && code != 409 && code != 429) ||
+                    isIdempotencyConflict ||
                     (code == 409 && !isStockShortage)
 
                 Log.w(TAG, "Pending sale #${sale.id} HTTP $code: ${e.message()}")
@@ -225,4 +230,18 @@ class PendingSalesSyncWorker(
 
         return if (needsRetry) Result.retry() else Result.success()
     }
+
+private fun extractErrorCode(errorBody: String): String {
+    if (errorBody.isBlank()) return ""
+    val startKey = "\"code\""
+    val idx = errorBody.indexOf(startKey)
+    if (idx < 0) return ""
+    val colonIdx = errorBody.indexOf(':', idx + startKey.length)
+    if (colonIdx < 0) return ""
+    val firstQuote = errorBody.indexOf('"', colonIdx + 1)
+    if (firstQuote < 0) return ""
+    val secondQuote = errorBody.indexOf('"', firstQuote + 1)
+    if (secondQuote < 0) return ""
+    return errorBody.substring(firstQuote + 1, secondQuote).trim()
+}
 }
