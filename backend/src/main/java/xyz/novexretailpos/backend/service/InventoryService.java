@@ -4,6 +4,7 @@ import xyz.novexretailpos.backend.dto.InventoryMovementResponse;
 import xyz.novexretailpos.backend.dto.StockAdjustmentRequest;
 import xyz.novexretailpos.backend.dto.StockMovementRequest;
 import xyz.novexretailpos.backend.dto.StockSummaryResponse;
+import xyz.novexretailpos.backend.entity.Business;
 import xyz.novexretailpos.backend.entity.InventoryMovement;
 import xyz.novexretailpos.backend.entity.MovementType;
 import xyz.novexretailpos.backend.entity.Product;
@@ -32,8 +33,12 @@ public class InventoryService {
     }
 
     @Transactional
-    public StockSummaryResponse stockIn(Long productId, StockMovementRequest request) {
-        Product product = getProductForUpdate(productId);
+    public StockSummaryResponse stockIn(
+            Business business,
+            Long productId,
+            StockMovementRequest request
+    ) {
+        Product product = getProductForUpdate(business, productId);
 
         int before = product.getQuantity();
         int after;
@@ -47,6 +52,7 @@ public class InventoryService {
         }
 
         return recordMovement(
+                business,
                 product,
                 MovementType.STOCK_IN,
                 request.getQuantity(),
@@ -57,8 +63,12 @@ public class InventoryService {
     }
 
     @Transactional
-    public StockSummaryResponse stockOut(Long productId, StockMovementRequest request) {
-        Product product = getProductForUpdate(productId);
+    public StockSummaryResponse stockOut(
+            Business business,
+            Long productId,
+            StockMovementRequest request
+    ) {
+        Product product = getProductForUpdate(business, productId);
 
         int before = product.getQuantity();
         int requested = request.getQuantity();
@@ -72,6 +82,7 @@ public class InventoryService {
         int after = before - requested;
 
         return recordMovement(
+                business,
                 product,
                 MovementType.STOCK_OUT,
                 -requested,
@@ -83,10 +94,11 @@ public class InventoryService {
 
     @Transactional
     public StockSummaryResponse adjustStock(
+            Business business,
             Long productId,
             StockAdjustmentRequest request
     ) {
-        Product product = getProductForUpdate(productId);
+        Product product = getProductForUpdate(business, productId);
 
         int before = product.getQuantity();
         int after = request.getNewQuantity();
@@ -100,6 +112,7 @@ public class InventoryService {
         int change = after - before;
 
         return recordMovement(
+                business,
                 product,
                 MovementType.ADJUSTMENT,
                 change,
@@ -111,50 +124,57 @@ public class InventoryService {
 
     @Transactional
     public StockSummaryResponse updateLowStockThreshold(
+            Business business,
             Long productId,
             int threshold
     ) {
-        Product product = getProductForUpdate(productId);
+        Product product = getProductForUpdate(business, productId);
         product.setLowStockThreshold(threshold);
         Product saved = productRepository.save(product);
         return toStockSummary(saved);
     }
 
     @Transactional(readOnly = true)
-    public List<InventoryMovementResponse> getMovementHistory(Long productId) {
-        if (!productRepository.existsById(productId)) {
-            throw productNotFound(productId);
-        }
+    public List<InventoryMovementResponse> getMovementHistory(
+            Business business,
+            Long productId
+    ) {
+        // Business-scoped lookup first: a product owned by another business
+        // is indistinguishable from a missing one (404, no existence leak).
+        productRepository.findByIdAndBusinessId(productId, business.getId())
+                .orElseThrow(() -> productNotFound(productId));
 
         return movementRepository
-                .findByProduct_IdOrderByCreatedAtDescIdDesc(productId)
+                .findByProduct_IdAndBusiness_IdOrderByCreatedAtDescIdDesc(
+                        productId, business.getId())
                 .stream()
                 .map(this::toMovementResponse)
                 .toList();
     }
 
     @Transactional(readOnly = true)
-    public List<StockSummaryResponse> getLowStockProducts() {
-        return productRepository.findLowStockProducts()
+    public List<StockSummaryResponse> getLowStockProducts(Business business) {
+        return productRepository.findLowStockProductsByBusinessId(business.getId())
                 .stream()
                 .map(this::toStockSummary)
                 .toList();
     }
 
     @Transactional(readOnly = true)
-    public StockSummaryResponse getStockSummary(Long productId) {
-        Product product = productRepository.findById(productId)
+    public StockSummaryResponse getStockSummary(Business business, Long productId) {
+        Product product = productRepository.findByIdAndBusinessId(productId, business.getId())
                 .orElseThrow(() -> productNotFound(productId));
 
         return toStockSummary(product);
     }
 
-    private Product getProductForUpdate(Long productId) {
-        return productRepository.findByIdForUpdate(productId)
+    private Product getProductForUpdate(Business business, Long productId) {
+        return productRepository.findByIdForUpdateAndBusinessId(productId, business.getId())
                 .orElseThrow(() -> productNotFound(productId));
     }
 
     private StockSummaryResponse recordMovement(
+            Business business,
             Product product,
             MovementType movementType,
             int change,
@@ -165,16 +185,16 @@ public class InventoryService {
         product.setQuantity(after);
         Product savedProduct = productRepository.save(product);
 
-        movementRepository.save(
-                new InventoryMovement(
-                        savedProduct,
-                        movementType,
-                        change,
-                        before,
-                        after,
-                        reason.trim()
-                )
+        InventoryMovement movement = new InventoryMovement(
+                savedProduct,
+                movementType,
+                change,
+                before,
+                after,
+                reason.trim()
         );
+        movement.setBusiness(business);
+        movementRepository.save(movement);
 
         return toStockSummary(savedProduct);
     }

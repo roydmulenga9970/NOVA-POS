@@ -12,6 +12,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.example.pos.network.FeatureFlags
+import com.example.pos.sync.PendingSalesSyncWorker
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.launch
 
@@ -54,6 +56,15 @@ class SplashActivity : AppCompatActivity() {
         // Use the new checkUpdate API which handles the dialog internally
         updateEngine.checkUpdate {
             // This callback runs if NO update is found or fetch fails
+            // Phase D3: schedule + enqueue pending-sale sync on app launch
+            if (FeatureFlags.SERVER_MODE) {
+                PendingSalesSyncWorker.schedulePeriodic(
+                    this@SplashActivity.applicationContext
+                )
+                PendingSalesSyncWorker.enqueueImmediate(
+                    this@SplashActivity.applicationContext
+                )
+            }
             // Proceed after a short splash delay
             if (!isFinishing && !isDestroyed) {
                 Handler(Looper.getMainLooper()).postDelayed({

@@ -5,8 +5,11 @@ import xyz.novexretailpos.backend.dto.AuthResponse;
 import xyz.novexretailpos.backend.dto.CashierLoginRequest;
 import xyz.novexretailpos.backend.dto.OwnerActivationRequest;
 import xyz.novexretailpos.backend.dto.OwnerActivationResponse;
+import xyz.novexretailpos.backend.dto.OwnerAuthResponse;
+import xyz.novexretailpos.backend.dto.OwnerLoginRequest;
 import xyz.novexretailpos.backend.service.AuthService;
 import xyz.novexretailpos.backend.service.OwnerActivationService;
+import xyz.novexretailpos.backend.service.OwnerAuthService;
 
 import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
@@ -18,13 +21,16 @@ public class AuthController {
 
     private final AuthService authService;
     private final OwnerActivationService ownerActivationService;
+    private final OwnerAuthService ownerAuthService;
 
     public AuthController(
             AuthService authService,
-            OwnerActivationService ownerActivationService
+            OwnerActivationService ownerActivationService,
+            OwnerAuthService ownerAuthService
     ) {
         this.authService = authService;
         this.ownerActivationService = ownerActivationService;
+        this.ownerAuthService = ownerAuthService;
     }
 
     @PostMapping("/admin-login")
@@ -39,6 +45,13 @@ public class AuthController {
             @Valid @RequestBody CashierLoginRequest request
     ) {
         return ResponseEntity.ok(authService.cashierLogin(request));
+    }
+
+    @PostMapping("/owner-login")
+    public ResponseEntity<OwnerAuthResponse> ownerLogin(
+            @Valid @RequestBody OwnerLoginRequest request
+    ) {
+        return ResponseEntity.ok(ownerAuthService.login(request));
     }
 
     @PostMapping("/owner-activation")

@@ -16,7 +16,7 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/analytics")
-@PreAuthorize("hasRole('ADMIN')")
+@PreAuthorize("hasAnyRole('OWNER', 'ADMIN')")
 public class AnalyticsController {
 
     private final AnalyticsService analyticsService;
@@ -27,6 +27,7 @@ public class AnalyticsController {
 
     @GetMapping("/overview")
     public ResponseEntity<OverviewResponse> getOverview(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId,
             @RequestParam
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
             LocalDate from,
@@ -36,12 +37,13 @@ public class AnalyticsController {
             LocalDate to
     ) {
         return ResponseEntity.ok(
-                analyticsService.getOverview(from, to)
+                analyticsService.getOverview(businessId, from, to)
         );
     }
 
     @GetMapping("/sales/daily")
     public ResponseEntity<List<DailySalesResponse>> getDailySales(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId,
             @RequestParam
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
             LocalDate from,
@@ -51,12 +53,13 @@ public class AnalyticsController {
             LocalDate to
     ) {
         return ResponseEntity.ok(
-                analyticsService.getDailySales(from, to)
+                analyticsService.getDailySales(businessId, from, to)
         );
     }
 
     @GetMapping("/top-products")
     public ResponseEntity<List<TopProductResponse>> getTopProducts(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId,
             @RequestParam
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
             LocalDate from,
@@ -71,26 +74,29 @@ public class AnalyticsController {
             int limit
     ) {
         return ResponseEntity.ok(
-                analyticsService.getTopProducts(from, to, limit)
+                analyticsService.getTopProducts(businessId, from, to, limit)
         );
     }
 
     @GetMapping("/inventory")
-    public ResponseEntity<InventoryOverviewResponse> getInventoryOverview() {
+    public ResponseEntity<InventoryOverviewResponse> getInventoryOverview(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId) {
         return ResponseEntity.ok(
-                analyticsService.getInventoryOverview()
+                analyticsService.getInventoryOverview(businessId)
         );
     }
 
     @GetMapping("/low-stock")
-    public ResponseEntity<List<LowStockProductResponse>> getLowStockProducts() {
+    public ResponseEntity<List<LowStockProductResponse>> getLowStockProducts(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId) {
         return ResponseEntity.ok(
-                analyticsService.getLowStockProducts()
+                analyticsService.getLowStockProducts(businessId)
         );
     }
 
     @GetMapping("/payments")
     public ResponseEntity<List<PaymentSummaryResponse>> getPaymentSummary(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId,
             @RequestParam
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
             LocalDate from,
@@ -100,12 +106,13 @@ public class AnalyticsController {
             LocalDate to
     ) {
         return ResponseEntity.ok(
-                analyticsService.getPaymentSummary(from, to)
+                analyticsService.getPaymentSummary(businessId, from, to)
         );
     }
 
     @GetMapping("/stock-movements")
     public ResponseEntity<List<StockMovementResponse>> getStockMovements(
+            @RequestHeader(value = "X-Business-Id", required = false) Long businessId,
             @RequestParam
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
             LocalDate from,
@@ -115,7 +122,7 @@ public class AnalyticsController {
             LocalDate to
     ) {
         return ResponseEntity.ok(
-                analyticsService.getStockMovements(from, to)
+                analyticsService.getStockMovements(businessId, from, to)
         );
     }
 }

@@ -27,6 +27,8 @@ import androidx.lifecycle.lifecycleScope
 import com.example.pos.barcode.BarcodeProductLookup
 import com.example.pos.barcode.BarcodeScannerController
 import com.example.pos.data.AppDatabase
+import com.example.pos.data.PendingSale
+import com.example.pos.data.StockShortage
 import com.example.pos.data.Product
 import com.example.pos.data.Sale
 import com.example.pos.data.SaleItem
@@ -35,11 +37,14 @@ import com.example.pos.network.FeatureFlags
 import com.example.pos.network.TokenStore
 import com.example.pos.network.dto.SaleItemRequestDto
 import com.example.pos.network.dto.SaleRequestDto
+import com.google.gson.Gson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import retrofit2.HttpException
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -61,6 +66,7 @@ class CounterActivity : ComponentActivity() {
     private lateinit var totalText: TextView
     private lateinit var moneyReceivedInput: EditText
     private lateinit var changeText: TextView
+    private var pendingBadge: TextView? = null
 
     private val cart = mutableMapOf<Int, CartItem>()
     private var allProducts = listOf<Product>()
@@ -190,6 +196,19 @@ class CounterActivity : ComponentActivity() {
         productsScroll.addView(productsGrid)
 
         topSection.addView(searchBarLayout)
+        pendingBadge = TextView(this).apply {
+            id = View.generateViewId()
+            textSize = resources.getDimension(com.intuit.ssp.R.dimen._10ssp)
+            setTextColor(Color.parseColor("#FBBF24"))
+            setPadding(
+                resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._8sdp),
+                resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._2sdp),
+                resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._8sdp),
+                resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._2sdp)
+            )
+            visibility = View.GONE
+        }
+        topSection.addView(pendingBadge)
         topSection.addView(productsScroll)
 
         val topSectionSet = ConstraintSet()
@@ -198,7 +217,10 @@ class CounterActivity : ComponentActivity() {
         topSectionSet.connect(searchBarLayout.id, ConstraintSet.START, topSection.id, ConstraintSet.START)
         topSectionSet.connect(searchBarLayout.id, ConstraintSet.END, topSection.id, ConstraintSet.END)
 
-        topSectionSet.connect(productsScroll.id, ConstraintSet.TOP, searchBarLayout.id, ConstraintSet.BOTTOM, resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._8sdp))
+        topSectionSet.connect(pendingBadge!!.id, ConstraintSet.TOP, searchBarLayout.id, ConstraintSet.BOTTOM, resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._2sdp))
+        topSectionSet.connect(pendingBadge!!.id, ConstraintSet.START, topSection.id, ConstraintSet.START)
+        topSectionSet.connect(pendingBadge!!.id, ConstraintSet.END, topSection.id, ConstraintSet.END)
+        topSectionSet.connect(productsScroll.id, ConstraintSet.TOP, pendingBadge!!.id, ConstraintSet.BOTTOM, resources.getDimensionPixelSize(com.intuit.sdp.R.dimen._4sdp))
         topSectionSet.connect(productsScroll.id, ConstraintSet.BOTTOM, topSection.id, ConstraintSet.BOTTOM)
         topSectionSet.connect(productsScroll.id, ConstraintSet.START, topSection.id, ConstraintSet.START)
         topSectionSet.connect(productsScroll.id, ConstraintSet.END, topSection.id, ConstraintSet.END)
@@ -347,6 +369,11 @@ class CounterActivity : ComponentActivity() {
         setContentView(mainRootLayout)
         loadProducts()
         alertHandler.post(alertRunnable)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPendingBadge()
     }
 
     private fun checkRestockAlert() {
@@ -532,6 +559,15 @@ class CounterActivity : ComponentActivity() {
                 allProducts = converted
                 filteredProducts = allProducts
                 serverIdByLocalId = newServerMap
+                try {
+                    val db = AppDatabase.getDatabase(this@CounterActivity)
+                    db.productDao().replaceAll(converted)
+                    Log.d(TAG, "loadProductsFromServer: persisted ${converted.size} products to Room")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "loadProductsFromServer: Room persist failed (in-memory still shown)", e)
+                }
                 Log.d(TAG, "loadProductsFromServer: loaded ${converted.size} products")
                 withContext(Dispatchers.Main) {
                     updateProductsGrid()
@@ -550,6 +586,27 @@ class CounterActivity : ComponentActivity() {
                 }
             } catch (e: IOException) {
                 Log.e(TAG, "loadProductsFromServer network error", e)
+                try {
+                    val db = AppDatabase.getDatabase(this@CounterActivity)
+                    val cached = db.productDao().getAllProducts()
+                    if (cached.isNotEmpty()) {
+                        val fallbackMap = mutableMapOf<Int, Long>()
+                        for (p in cached) fallbackMap[p.id] = p.id.toLong()
+                        allProducts = cached
+                        filteredProducts = cached
+                        serverIdByLocalId = fallbackMap
+                        Log.d(TAG, "loadProductsFromServer: offline fallback loaded ${cached.size} from Room")
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@CounterActivity, "Offline — showing cached products", Toast.LENGTH_SHORT).show()
+                            updateProductsGrid()
+                        }
+                        return@launch
+                    }
+                } catch (e2: CancellationException) {
+                    throw e2
+                } catch (e2: Exception) {
+                    Log.e(TAG, "loadProductsFromServer: Room fallback failed", e2)
+                }
                 withContext(Dispatchers.Main) {
                     Toast.makeText(this@CounterActivity, "Cannot reach server. Please check connection.", Toast.LENGTH_LONG).show()
                 }
@@ -763,89 +820,272 @@ class CounterActivity : ComponentActivity() {
     }
 
     private fun performCheckoutServerMode(total: Double, received: Double) {
-        // Disable button immediately to prevent double-tap (B1 constraint).
+        // Disable button immediately to prevent double-tap.
         checkoutButton?.isEnabled = false
         checkoutButton?.text = "PROCESSING..."
 
         lifecycleScope.launch(Dispatchers.IO) {
-            try {
-                // Defense in depth: re-check open cash session before posting.
-                val db = AppDatabase.getDatabase(this@CounterActivity)
-                val session = db.cashSessionDao().getOpenSession()
-                if (session == null) {
+            val db = AppDatabase.getDatabase(this@CounterActivity)
+            val session = db.cashSessionDao().getOpenSession()
+            if (session == null) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@CounterActivity, "Session expired or closed. Cannot process sale.", Toast.LENGTH_LONG).show()
+                    checkoutButton?.isEnabled = true
+                    checkoutButton?.text = "CHECKOUT"
+                }
+                return@launch
+            }
+
+            // Stock guard: reject if any cart item exceeds local currentInventory.
+            // Prevents overselling beyond server stock (defect #2, 19 Dec device test).
+            val shortages = mutableListOf<StockShortage>()
+            for ((_, cartItem) in cart) {
+                if (cartItem.quantity > cartItem.product.currentInventory) {
+                    shortages.add(StockShortage(
+                        productName = cartItem.product.name,
+                        available = cartItem.product.currentInventory,
+                        requested = cartItem.quantity
+                    ))
+                }
+            }
+            if (shortages.isNotEmpty()) {
+                var resolvedShortages = shortages
+                if (FeatureFlags.SERVER_MODE) {
+                    try {
+                        val dtos = ApiClient.service().getProducts()
+                        val newServerMap = mutableMapOf<Int, Long>()
+                        val converted = mutableListOf<Product>()
+                        val qtyByServerId = mutableMapOf<Long, Int>()
+                        for (dto in dtos) {
+                            if (dto.id > Int.MAX_VALUE) continue
+                            val localId = dto.id.toInt()
+                            newServerMap[localId] = dto.id
+                            qtyByServerId[dto.id] = dto.quantity
+                            converted.add(
+                                Product(
+                                    id = localId,
+                                    name = dto.name,
+                                    barcode = dto.barcode,
+                                    description = "",
+                                    sellingPrice = dto.price,
+                                    costPrice = 0.0,
+                                    currentInventory = dto.quantity,
+                                    imagePath = null,
+                                    isSynced = true,
+                                    lastUpdated = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                        allProducts = converted
+                        filteredProducts = allProducts
+                        serverIdByLocalId = newServerMap
+                        try {
+                            db.productDao().replaceAll(converted)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.e(TAG, "checkout refresh: Room replaceAll failed", e)
+                        }
+
+                        val refreshedShortages = mutableListOf<StockShortage>()
+                        for ((localId, cartItem) in cart) {
+                            val serverId = serverIdByLocalId[localId] ?: localId.toLong()
+                            val latestStock = qtyByServerId[serverId] ?: cartItem.product.currentInventory
+                            val updatedProduct = cartItem.product.copy(currentInventory = latestStock)
+                            cart[localId] = cartItem.copy(product = updatedProduct)
+                            if (cartItem.quantity > latestStock) {
+                                refreshedShortages.add(
+                                    StockShortage(
+                                        productName = updatedProduct.name,
+                                        available = latestStock,
+                                        requested = cartItem.quantity
+                                    )
+                                )
+                            }
+                        }
+                        resolvedShortages = refreshedShortages
+                        withContext(Dispatchers.Main) {
+                            updateProductsGrid()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "checkout refresh failed; keeping local shortage guard", e)
+                    }
+                }
+
+                if (resolvedShortages.isNotEmpty()) {
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(this@CounterActivity, "Session expired or closed. Cannot process sale.", Toast.LENGTH_LONG).show()
+                        checkoutButton?.isEnabled = true
+                        checkoutButton?.text = "CHECKOUT"
+                        showShortageDialog(resolvedShortages)
+                    }
+                    return@launch
+                }
+            }
+
+            // Build the request using SERVER product IDs.
+            val items = mutableListOf<SaleItemRequestDto>()
+            for ((localId, cartItem) in cart) {
+                val serverId = serverIdByLocalId[localId]
+                if (serverId == null) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            this@CounterActivity,
+                            "'${cartItem.product.name}' is not a server product. Clear cart and try again.",
+                            Toast.LENGTH_LONG
+                        ).show()
                         checkoutButton?.isEnabled = true
                         checkoutButton?.text = "CHECKOUT"
                     }
                     return@launch
                 }
+                items.add(SaleItemRequestDto(productId = serverId, quantity = cartItem.quantity))
+            }
 
-                // Build the request using SERVER product IDs, not Room IDs.
-                val items = mutableListOf<SaleItemRequestDto>()
-                for ((localId, cartItem) in cart) {
-                    val serverId = serverIdByLocalId[localId]
-                    if (serverId == null) {
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(
-                                this@CounterActivity,
-                                "'${cartItem.product.name}' is not a server product. Clear cart and try again.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            checkoutButton?.isEnabled = true
-                            checkoutButton?.text = "CHECKOUT"
-                        }
-                        return@launch
-                    }
-                    items.add(SaleItemRequestDto(productId = serverId, quantity = cartItem.quantity))
+            // Phase D2: generate idempotency key + durably queue the sale first.
+            val idempotencyKey = UUID.randomUUID().toString()
+            val request = SaleRequestDto(items = items)
+            val requestJson = Gson().toJson(request)
+            val identity = TokenStore.identity(this@CounterActivity)
+            if (identity == null || identity.token.isBlank()) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        this@CounterActivity,
+                        "Your session is missing. Log in again before checkout.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    checkoutButton?.isEnabled = true
+                    checkoutButton?.text = "CHECKOUT"
                 }
+                return@launch
+            }
+            val employeeId = identity.employeeId
 
-                val response = ApiClient.service().createSale(SaleRequestDto(items = items))
+            val pendingSale = PendingSale(
+                idempotencyKey = idempotencyKey,
+                requestJson = requestJson,
+                businessId = FeatureFlags.DEFAULT_BUSINESS_ID,
+                employeeId = employeeId,
+                totalAmount = total,
+                amountReceived = received,
+                status = PendingSale.STATUS_PENDING
+            )
 
-                // Success: cart clears ONLY here, after a successful 2xx response (B1 constraint).
+            val pendingIdLong = try {
+                db.pendingSaleDao().insert(pendingSale)
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to queue sale", e)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(this@CounterActivity, "Could not queue sale: ${e.message}", Toast.LENGTH_LONG).show()
+                    checkoutButton?.isEnabled = true
+                    checkoutButton?.text = "CHECKOUT"
+                }
+                return@launch
+            }
+            val pendingId = pendingIdLong.toInt()
+
+            // Local stock decrement so a subsequent offline sale sees reduced
+            // quantity and the guard above catches oversells before queueing.
+            // Online path: loadProducts() after success overwrites with server truth.
+            // Offline path: this is the only source of truth until next online fetch.
+            try {
+                val decremented = mutableListOf<Product>()
+                for ((_, cartItem) in cart) {
+                    val p = cartItem.product
+                    val newQty = (p.currentInventory - cartItem.quantity).coerceAtLeast(0)
+                    decremented.add(p.copy(currentInventory = newQty))
+                }
+                if (decremented.isNotEmpty()) {
+                    db.productDao().upsertAll(decremented)
+                    val byId = decremented.associateBy { it.id }
+                    allProducts = allProducts.map { byId[it.id] ?: it }
+                    filteredProducts = filteredProducts.map { byId[it.id] ?: it }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Local stock decrement failed (guard may be less strict next scan)", e)
+            }
+
+            // Cart clears as soon as the sale is durable locally (offline-first).
+            withContext(Dispatchers.Main) {
+                cart.clear()
+                moneyReceivedInput.text.clear()
+                updateCartUI()
+                checkoutButton?.isEnabled = true
+                checkoutButton?.text = "CHECKOUT"
+            }
+
+            // Try immediate submission. Failures leave the row queued for the worker.
+            try {
+                val response = ApiClient.service().createSale(idempotencyKey, request)
+                db.pendingSaleDao().markSynced(pendingId, System.currentTimeMillis())
                 withContext(Dispatchers.Main) {
                     Toast.makeText(this@CounterActivity, "Sale completed: #${response.id}", Toast.LENGTH_LONG).show()
-                    cart.clear()
-                    moneyReceivedInput.text.clear()
-                    updateCartUI()
                     loadProducts()
                     checkRestockAlert()
-                    checkoutButton?.isEnabled = true
-                    checkoutButton?.text = "CHECKOUT"
+                    refreshPendingBadge()
                 }
             } catch (e: HttpException) {
-                Log.e(TAG, "Server checkout HTTP ${e.code()}", e)
+                val code = e.code()
+                val errorBody = try {
+                    e.response()?.errorBody()?.string().orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                val errorCode = if (code == 409) extractErrorCode(errorBody) else ""
+                val isIdempotencyConflict = code == 409 && errorCode == "IDEMPOTENCY_KEY_REUSED"
+                val isStockShortage = code == 409 && (
+                    errorCode == "INSUFFICIENT_STOCK" ||
+                        (errorCode.isEmpty() && errorBody.contains("Insufficient stock", ignoreCase = true))
+                    )
+                val isPermanent = code == 400 || code == 403 || code == 404 ||
+                    (code in 405..499 && code != 408 && code != 409 && code != 429) ||
+                    isIdempotencyConflict ||
+                    (code == 409 && !isStockShortage)
+
+                Log.e(TAG, "Server checkout HTTP $code", e)
+                val status = when {
+                    code == 401 -> PendingSale.STATUS_FAILED_AUTH
+                    isPermanent -> PendingSale.STATUS_FAILED_PERMANENT
+                    else -> PendingSale.STATUS_FAILED_RETRY
+                }
+                val failureDetail = when {
+                    code == 401 -> "HTTP 401"
+                    isPermanent -> errorBody.take(300).ifBlank { "HTTP $code - requires manual review" }
+                    else -> "HTTP $code"
+                }
+                db.pendingSaleDao().markFailed(
+                    pendingId,
+                    status,
+                    failureDetail,
+                    System.currentTimeMillis()
+                )
                 withContext(Dispatchers.Main) {
-                    if (e.code() == 401) {
-                        TokenStore.clear(this@CounterActivity)
-                        Toast.makeText(this@CounterActivity, "Session expired. Please log in again.", Toast.LENGTH_LONG).show()
-                        startActivity(Intent(this@CounterActivity, CashierLoginActivity::class.java))
-                        finish()
-                        return@withContext
-                    }
-                    // Failure: cart preserved (B1 constraint).
-                    val msg = when (e.code()) {
-                        409 -> "Insufficient stock or invalid sale. Cart preserved."
-                        400 -> "Sale rejected by server. Cart preserved."
-                        else -> "Sale failed (${e.code()}). Cart preserved."
+                    val msg = when {
+                        code == 401 -> {
+                            TokenStore.clear(this@CounterActivity)
+                            "Session expired. Sale saved locally; log in again to sync."
+                        }
+                        isPermanent -> "Sale rejected permanently (HTTP $code). Contact an administrator."
+                        isStockShortage -> "Insufficient stock. Sale remains queued and will retry after restocking."
+                        else -> "Server temporarily unavailable (HTTP $code). Sale queued for retry."
                     }
                     Toast.makeText(this@CounterActivity, msg, Toast.LENGTH_LONG).show()
-                    checkoutButton?.isEnabled = true
-                    checkoutButton?.text = "CHECKOUT"
+                    refreshPendingBadge()
                 }
             } catch (e: IOException) {
                 Log.e(TAG, "Server checkout network error", e)
+                db.pendingSaleDao().markFailed(pendingId, PendingSale.STATUS_FAILED_RETRY, "Network error", System.currentTimeMillis())
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(this@CounterActivity, "Cannot reach server. Cart preserved.", Toast.LENGTH_LONG).show()
-                    checkoutButton?.isEnabled = true
-                    checkoutButton?.text = "CHECKOUT"
+                    Toast.makeText(this@CounterActivity, "Offline — sale queued for sync", Toast.LENGTH_LONG).show()
+                    refreshPendingBadge()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Server checkout error", e)
+                db.pendingSaleDao().markFailed(pendingId, PendingSale.STATUS_FAILED_RETRY, e.message ?: "Error", System.currentTimeMillis())
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(this@CounterActivity, "Sale error: ${e.localizedMessage}. Cart preserved.", Toast.LENGTH_LONG).show()
-                    checkoutButton?.isEnabled = true
-                    checkoutButton?.text = "CHECKOUT"
+                    Toast.makeText(this@CounterActivity, "Sale queued (${e.localizedMessage})", Toast.LENGTH_LONG).show()
+                    refreshPendingBadge()
                 }
             }
         }
@@ -867,6 +1107,52 @@ class CounterActivity : ComponentActivity() {
 
     private fun playBeep() { try { toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 150) } catch (e: Exception) {} }
 
+    private fun refreshPendingBadge() {
+        if (!FeatureFlags.SERVER_MODE) return
+        val identity = TokenStore.identity(this@CounterActivity)
+        if (identity == null || identity.token.isBlank()) {
+            updatePendingBadgeUi(0, 0, 0)
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val db = AppDatabase.getDatabase(this@CounterActivity)
+            val pending = db.pendingSaleDao().countPending(
+                FeatureFlags.DEFAULT_BUSINESS_ID,
+                identity.employeeId
+            )
+            val failed = db.pendingSaleDao().countFailedAuth(
+                FeatureFlags.DEFAULT_BUSINESS_ID,
+                identity.employeeId
+            )
+            val permanent = db.pendingSaleDao().countFailedPermanent(
+                FeatureFlags.DEFAULT_BUSINESS_ID,
+                identity.employeeId
+            )
+            withContext(Dispatchers.Main) {
+                updatePendingBadgeUi(pending, failed, permanent)
+            }
+        }
+    }
+
+    private fun updatePendingBadgeUi(pending: Int, failed: Int, permanent: Int) {
+        val badge = pendingBadge ?: return
+        val parts = mutableListOf<String>()
+        if (pending > 0) parts.add("$pending pending sync")
+        if (failed > 0) parts.add("$failed need re-login")
+        if (permanent > 0) parts.add("$permanent rejected")
+        if (parts.isEmpty()) {
+            badge.visibility = View.GONE
+            return
+        }
+
+        badge.text = parts.joinToString(", ")
+        badge.setTextColor(
+            if (failed > 0 || permanent > 0) Color.parseColor("#FF5252")
+            else Color.parseColor("#FBBF24")
+        )
+        badge.visibility = View.VISIBLE
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         barcodeScannerController.stop()
@@ -874,4 +1160,18 @@ class CounterActivity : ComponentActivity() {
         toneGenerator?.release()
         alertHandler.removeCallbacks(alertRunnable)
     }
+
+private fun extractErrorCode(errorBody: String): String {
+    if (errorBody.isBlank()) return ""
+    val startKey = "\"code\""
+    val idx = errorBody.indexOf(startKey)
+    if (idx < 0) return ""
+    val colonIdx = errorBody.indexOf(':', idx + startKey.length)
+    if (colonIdx < 0) return ""
+    val firstQuote = errorBody.indexOf('"', colonIdx + 1)
+    if (firstQuote < 0) return ""
+    val secondQuote = errorBody.indexOf('"', firstQuote + 1)
+    if (secondQuote < 0) return ""
+    return errorBody.substring(firstQuote + 1, secondQuote).trim()
+}
 }

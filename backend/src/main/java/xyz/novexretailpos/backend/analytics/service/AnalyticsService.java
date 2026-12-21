@@ -7,6 +7,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import xyz.novexretailpos.backend.analytics.dto.*;
 import xyz.novexretailpos.backend.analytics.repository.AnalyticsRepository;
+import xyz.novexretailpos.backend.service.BusinessAccessService;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -23,16 +24,24 @@ public class AnalyticsService {
     private static final int MAX_REPORT_DAYS = 366;
 
     private final AnalyticsRepository analyticsRepository;
+    private final BusinessAccessService businessAccessService;
 
-    public AnalyticsService(AnalyticsRepository analyticsRepository) {
+    public AnalyticsService(
+            AnalyticsRepository analyticsRepository,
+            BusinessAccessService businessAccessService
+    ) {
         this.analyticsRepository = analyticsRepository;
+        this.businessAccessService = businessAccessService;
     }
 
-    public OverviewResponse getOverview(LocalDate from, LocalDate to) {
+    public OverviewResponse getOverview(Long requestedBusinessId, LocalDate from, LocalDate to) {
+        Long businessId = businessAccessService.resolveCurrentBusiness(requestedBusinessId).getId();
+
         DateRange range = validateDateRange(from, to);
 
         AnalyticsRepository.OverviewProjection result =
                 analyticsRepository.findOverview(
+                        businessId,
                         range.startInclusive(),
                         range.endExclusive()
                 );
@@ -45,12 +54,16 @@ public class AnalyticsService {
     }
 
     public List<DailySalesResponse> getDailySales(
+            Long requestedBusinessId,
             LocalDate from,
             LocalDate to
     ) {
+        Long businessId = businessAccessService.resolveCurrentBusiness(requestedBusinessId).getId();
+
         DateRange range = validateDateRange(from, to);
 
         return analyticsRepository.findDailySales(
+                        businessId,
                         range.startInclusive(),
                         range.endExclusive(),
                         BUSINESS_ZONE.getId()
@@ -65,10 +78,13 @@ public class AnalyticsService {
     }
 
     public List<TopProductResponse> getTopProducts(
+            Long requestedBusinessId,
             LocalDate from,
             LocalDate to,
             int limit
     ) {
+        Long businessId = businessAccessService.resolveCurrentBusiness(requestedBusinessId).getId();
+
         DateRange range = validateDateRange(from, to);
 
         if (limit < 1 || limit > 100) {
@@ -79,6 +95,7 @@ public class AnalyticsService {
         }
 
         return analyticsRepository.findTopProducts(
+                        businessId,
                         range.startInclusive(),
                         range.endExclusive(),
                         limit
@@ -94,9 +111,11 @@ public class AnalyticsService {
                 .toList();
     }
 
-    public InventoryOverviewResponse getInventoryOverview() {
+    public InventoryOverviewResponse getInventoryOverview(Long requestedBusinessId) {
+        Long businessId = businessAccessService.resolveCurrentBusiness(requestedBusinessId).getId();
+
         AnalyticsRepository.InventoryOverviewProjection result =
-                analyticsRepository.findInventoryOverview();
+                analyticsRepository.findInventoryOverview(businessId);
 
         return new InventoryOverviewResponse(
                 result.getProductCount(),
@@ -106,8 +125,10 @@ public class AnalyticsService {
         );
     }
 
-    public List<LowStockProductResponse> getLowStockProducts() {
-        return analyticsRepository.findLowStockProducts()
+    public List<LowStockProductResponse> getLowStockProducts(Long requestedBusinessId) {
+        Long businessId = businessAccessService.resolveCurrentBusiness(requestedBusinessId).getId();
+
+        return analyticsRepository.findLowStockProducts(businessId)
                 .stream()
                 .map(row -> new LowStockProductResponse(
                         row.getProductId(),
@@ -119,12 +140,16 @@ public class AnalyticsService {
     }
 
     public List<PaymentSummaryResponse> getPaymentSummary(
+            Long requestedBusinessId,
             LocalDate from,
             LocalDate to
     ) {
+        Long businessId = businessAccessService.resolveCurrentBusiness(requestedBusinessId).getId();
+
         DateRange range = validateDateRange(from, to);
 
         return analyticsRepository.findPaymentSummary(
+                        businessId,
                         range.startInclusive(),
                         range.endExclusive()
                 )
@@ -138,12 +163,16 @@ public class AnalyticsService {
     }
 
     public List<StockMovementResponse> getStockMovements(
+            Long requestedBusinessId,
             LocalDate from,
             LocalDate to
     ) {
+        Long businessId = businessAccessService.resolveCurrentBusiness(requestedBusinessId).getId();
+
         DateRange range = validateDateRange(from, to);
 
         return analyticsRepository.findStockMovements(
+                        businessId,
                         range.startInclusive(),
                         range.endExclusive(),
                         BUSINESS_ZONE.getId()

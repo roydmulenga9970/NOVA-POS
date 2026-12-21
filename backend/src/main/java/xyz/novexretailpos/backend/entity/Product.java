@@ -2,6 +2,7 @@
 package xyz.novexretailpos.backend.entity;
 
 import jakarta.persistence.*;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.math.BigDecimal;
 
 @Entity
@@ -107,6 +108,7 @@ public class Product {
         this.barcode = trimmed;
     }
 
+    @JsonIgnore
     public Business getBusiness() { return business; }
     public void setBusiness(Business business) { this.business = business; }
 }

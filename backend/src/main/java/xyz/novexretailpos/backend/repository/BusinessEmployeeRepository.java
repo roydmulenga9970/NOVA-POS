@@ -27,4 +27,6 @@ public interface BusinessEmployeeRepository
     List<BusinessEmployee> findByEmployeeId(Long employeeId);
 
     boolean existsByBusinessIdAndEmployeeId(Long businessId, Long employeeId);
+
+    boolean existsByBusinessIdAndLoginNameIgnoreCase(Long businessId, String loginName);
 }

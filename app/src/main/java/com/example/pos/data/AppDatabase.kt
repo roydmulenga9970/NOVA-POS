@@ -8,18 +8,27 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [Product::class, Sale::class, SaleItem::class, CashSession::class, CashTransaction::class], 
-    version = 9,
+    entities = [Product::class, Sale::class, SaleItem::class, CashSession::class, CashTransaction::class, PendingSale::class],
+    version = 10,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun productDao(): ProductDao
     abstract fun saleDao(): SaleDao
     abstract fun cashSessionDao(): CashSessionDao
+    abstract fun pendingSaleDao(): PendingSaleDao
 
     companion object Companion {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `pending_sales` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `idempotencyKey` TEXT NOT NULL, `requestJson` TEXT NOT NULL, `businessId` INTEGER NOT NULL, `employeeId` INTEGER NOT NULL, `totalAmount` REAL NOT NULL, `amountReceived` REAL NOT NULL, `status` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `lastAttemptAt` INTEGER, `lastError` TEXT, `createdAt` INTEGER NOT NULL)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_pending_sales_idempotencyKey` ON `pending_sales` (`idempotencyKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pending_sales_status` ON `pending_sales` (`status`)")
+            }
+        }
 
         private val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -106,7 +115,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "pos_database"
                 )
-                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .build()
                 INSTANCE = instance
                 instance

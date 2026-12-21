@@ -13,10 +13,12 @@ import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.lifecycle.lifecycleScope
+import com.example.pos.data.AppDatabase
 import com.example.pos.network.ApiClient
 import com.example.pos.network.FeatureFlags
 import com.example.pos.network.TokenStore
 import com.example.pos.network.dto.CashierLoginRequestDto
+import com.example.pos.sync.PendingSalesSyncWorker
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
 import java.io.IOException
@@ -222,7 +224,11 @@ class CashierLoginActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 val response = ApiClient.service().cashierLogin(
-                    CashierLoginRequestDto(name = name, pin = pin)
+                    CashierLoginRequestDto(
+                        businessId = FeatureFlags.DEFAULT_BUSINESS_ID,
+                        name = name,
+                        pin = pin
+                    )
                 )
                 TokenStore.save(
                     this@CashierLoginActivity,
@@ -233,6 +239,22 @@ class CashierLoginActivity : ComponentActivity() {
                         role = response.role,
                         expiresAtIso = response.expiresAt
                     )
+                )
+                try {
+                    AppDatabase.getDatabase(this@CashierLoginActivity).pendingSaleDao()
+                        .requeueFailedAuthForIdentity(
+                            FeatureFlags.DEFAULT_BUSINESS_ID,
+                            response.employeeId
+                        )
+                } catch (e: Exception) {
+                    android.util.Log.e(
+                        "CashierLogin",
+                        "Failed to requeue this employee's auth-failed sales",
+                        e
+                    )
+                }
+                PendingSalesSyncWorker.enqueueImmediate(
+                    this@CashierLoginActivity.applicationContext
                 )
                 navigateToDashboard(response.name)
             } catch (e: HttpException) {

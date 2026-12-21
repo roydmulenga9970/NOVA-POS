@@ -34,4 +34,15 @@ object FeatureFlags {
 
     /** Request timeout in seconds. Chosen for POS-scale requests. */
     const val TIMEOUT_SECONDS: Long = 30
+
+    /**
+     * Default business ID sent with login requests. Represents ELON'S
+     * ELECTRONICS (business id=1) on the backend.
+     *
+     * Temporary: this becomes a per-login business selector once owner
+     * login UI lands (post-tripwire). Backend JWT already carries the
+     * businessId, so this value is only used for the login POST body,
+     * never read back from the token.
+     */
+    const val DEFAULT_BUSINESS_ID: Long = 1L
 }

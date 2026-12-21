@@ -5,6 +5,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 @Entity
 @Table(name = "sales")
@@ -30,6 +31,12 @@ public class Sale {
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
+
+    @Column(name = "idempotency_key")
+    private UUID idempotencyKey;
+
+    @Column(name = "request_hash", length = 64)
+    private String requestHash;
 
     @OneToMany(mappedBy = "sale", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<SaleItem> items = new ArrayList<>();
@@ -68,6 +75,10 @@ public class Sale {
     public PaymentStatus getPaymentStatus() { return paymentStatus; }
     public void markVoided() { this.paymentStatus = PaymentStatus.VOIDED; }
     public Instant getCreatedAt() { return createdAt; }
+    public UUID getIdempotencyKey() { return idempotencyKey; }
+    public void setIdempotencyKey(UUID idempotencyKey) { this.idempotencyKey = idempotencyKey; }
+    public String getRequestHash() { return requestHash; }
+    public void setRequestHash(String requestHash) { this.requestHash = requestHash; }
     public List<SaleItem> getItems() { return items; }
     public Business getBusiness() { return business; }
     public void setBusiness(Business business) { this.business = business; }

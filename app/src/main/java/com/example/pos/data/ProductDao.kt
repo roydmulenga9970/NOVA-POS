@@ -13,11 +13,25 @@ interface ProductDao {
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(product: Product)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(products: List<Product>)
+
     @Update
     suspend fun update(product: Product)
 
     @Query("UPDATE products SET currentInventory = currentInventory - :quantity, isSynced = 0, lastUpdated = :timestamp WHERE id = :productId")
     suspend fun decrementInventory(productId: Int, quantity: Int, timestamp: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM products")
+    suspend fun clearAll()
+
+    @Transaction
+    suspend fun replaceAll(products: List<Product>) {
+        clearAll()
+        if (products.isNotEmpty()) {
+            upsertAll(products)
+        }
+    }
 
     @Query("SELECT * FROM products")
     suspend fun getAllProducts(): List<Product>
